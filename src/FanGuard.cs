@@ -258,6 +258,39 @@ static class FanGuard
         return -1;
     }
 
+    static bool IsSystemUser()
+    {
+        try
+        {
+            using (System.Security.Principal.WindowsIdentity id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                return id.IsSystem;
+        }
+        catch { return false; }
+    }
+
+    static bool WinIoInit(out string err)
+    {
+        err = null;
+        try
+        {
+            InitializeWinIo();
+            return true;
+        }
+        catch (DllNotFoundException)
+        {
+            err = "无法加载 AsusWinIO64.dll：请把 64 位 AsusWinIO64.dll 放到本程序同一目录（来自华硕驱动 / MyASUS / Armoury Crate），或使用同目录的 install.ps1 自动从华硕驱动目录提取并安装。";
+        }
+        catch (BadImageFormatException)
+        {
+            err = "AsusWinIO64.dll 架构不匹配（需要 64 位版本）。";
+        }
+        catch (Exception ex)
+        {
+            err = "初始化 AsusWinIO64 失败：" + ex.Message;
+        }
+        return false;
+    }
+
     static int RunProbe(string outFile)
     {
         StringBuilder sb = new StringBuilder();
@@ -266,17 +299,28 @@ static class FanGuard
         {
             sb.AppendLine("runAs=" + System.Security.Principal.WindowsIdentity.GetCurrent().Name);
             sb.AppendLine("time=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
-            InitializeWinIo();
-            int count = HealthyTable_FanCounts();
-            sb.AppendLine("fanCount=" + count.ToString(CultureInfo.InvariantCulture));
-            for (int i = 0; i < Math.Min(Math.Max(count, 0), 4); i++)
+            string initErr;
+            if (!WinIoInit(out initErr))
             {
-                HealthyTable_SetFanIndex((byte)i);
-                sb.AppendLine("fan" + i + "Rpm=" + HealthyTable_FanRPM().ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("error=" + initErr);
             }
-            sb.AppendLine("cpuTemp=" + ((int)Thermal_Read_Cpu_Temperature()).ToString(CultureInfo.InvariantCulture));
-            sb.AppendLine("gpuTemp=" + ReadGpuTemp().ToString(CultureInfo.InvariantCulture));
-            ShutdownWinIo();
+            else
+            {
+                int count = HealthyTable_FanCounts();
+                sb.AppendLine("fanCount=" + count.ToString(CultureInfo.InvariantCulture));
+                if (count <= 0)
+                {
+                    sb.AppendLine("hint=未读到风扇接口：请确认以 SYSTEM 权限运行（管理员权限通常不够），并检查 ASUS System Control Interface v3 驱动；若仍为 -1 则可能该机型不支持此 EC 接口");
+                }
+                for (int i = 0; i < Math.Min(Math.Max(count, 0), 4); i++)
+                {
+                    HealthyTable_SetFanIndex((byte)i);
+                    sb.AppendLine("fan" + i + "Rpm=" + HealthyTable_FanRPM().ToString(CultureInfo.InvariantCulture));
+                }
+                sb.AppendLine("cpuTemp=" + ((int)Thermal_Read_Cpu_Temperature()).ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("gpuTemp=" + ReadGpuTemp().ToString(CultureInfo.InvariantCulture));
+                ShutdownWinIo();
+            }
         }
         catch (Exception ex)
         {
@@ -294,9 +338,10 @@ static class FanGuard
 
     static int RunAuto()
     {
+        string initErr;
+        if (!WinIoInit(out initErr)) return 2;
         try
         {
-            InitializeWinIo();
             int count = HealthyTable_FanCounts();
             if (count <= 0) return 2;
             if (count > 4) count = 4;
@@ -308,18 +353,36 @@ static class FanGuard
 
     static int Main(string[] args)
     {
-        if (args != null && args.Length > 0 && args[0] == "--probe")
+        bool hasArgs = args != null && args.Length > 0;
+        if (hasArgs && args[0] == "--probe")
             return RunProbe(args.Length > 1 ? args[1] : Path.Combine(BaseDir, "probe.txt"));
-        if (args != null && args.Length > 0 && args[0] == "--auto")
+        if (hasArgs && args[0] == "--auto")
             return RunAuto();
+
+        if (!IsSystemUser())
+        {
+            Console.WriteLine("AsusFanGuard 守护进程需要由计划任务以 SYSTEM 身份运行，请勿直接双击运行。");
+            Console.WriteLine("安装方法：以管理员身份打开 PowerShell，在本程序所在目录执行：");
+            Console.WriteLine("  powershell -ExecutionPolicy Bypass -File .\\install.ps1");
+            Console.WriteLine("（install.ps1 会自动创建 SYSTEM 计划任务、提取 AsusWinIO64.dll 并启动托盘面板）");
+            Console.WriteLine("命令行参数：--probe <输出文件> 只读探测；--auto 交回 BIOS 自动控制");
+            return 3;
+        }
 
         LoadConfig();
         LoadState();
-        InitializeWinIo();
+        string initError;
+        if (!WinIoInit(out initError))
+        {
+            Log("ERROR: " + initError);
+            Console.WriteLine("ERROR: " + initError);
+            return 2;
+        }
         int count = HealthyTable_FanCounts();
         if (count <= 0)
         {
             Log("ERROR: AsusWinIO64 init failed, fan count = " + count + " (must run as SYSTEM)");
+            Console.WriteLine("ERROR: 未能读取风扇接口（fanCount=" + count + "）。请确认以 SYSTEM 权限运行，并检查 ASUS System Control Interface v3 驱动。");
             return 2;
         }
         if (count > 4) count = 4;

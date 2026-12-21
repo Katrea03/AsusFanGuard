@@ -59,6 +59,8 @@
 
 ## 安装部署
 
+> **请勿直接双击 `FanGuard.exe`**：它是需要以 SYSTEM 身份运行的后台守护进程，必须通过 `install.ps1` 注册为计划任务并由它启动；直接运行（或缺少 `AsusWinIO64.dll` 时）无法正常工作。日常使用只需要托盘面板，由 `install.ps1` 自动配置。
+
 ### 方式一：直接使用 Release 包（推荐）
 
 1. 到 [Releases](../../releases) 下载最新 zip 并解压到任意目录（如 `C:\Tools\AsusFanGuard`）；
@@ -172,6 +174,9 @@ AsusFanGuard/
 ```
 
 ## 常见问题
+
+**Q：运行/双击 `FanGuard.exe` 弹出 “System.DllNotFoundException: 无法加载 DLL ‘AsusWinIO64.dll’” 或控制台窗口？**
+A：`FanGuard.exe` 是给计划任务以 SYSTEM 调用的守护进程，**不要直接双击运行**。该报错说明 `FanGuard.exe` 同目录缺少 `AsusWinIO64.dll`（它属于华硕驱动组件，不随仓库/Release 分发）。请使用 `install.ps1` 安装：脚本会自动从本机华硕驱动目录提取 DLL、创建 SYSTEM 计划任务并启动托盘面板。如果确实需要手动运行，请把 64 位 `AsusWinIO64.dll` 放到 `FanGuard.exe` 同一目录；新版程序在直接运行时会给出安装提示而不是抛出原始异常。
 
 **Q：`install.ps1 -ProbeOnly` 显示 fanCount ≤ 0？**
 A：说明系统读不到 `AsusWinIO64` 的风扇接口。请确认设备管理器里存在 `ASUS System Control Interface v3` 且状态正常；尝试通过 MyASUS 更新/重装该驱动；或确认该机型是否支持此接口（部分新机型/其他品牌不可用）。华硕历史上有过驱动 3.1.41.0 导致第三方风扇工具失效的情况，如遇到可回退驱动版本（社区做法是降到 3.1.38.0）。
