@@ -53,6 +53,7 @@ if ($arch -ne 'AMD64') { Fail ("仅支持 64 位 Windows（当前架构：" + $a
 
 Write-Host ("安装目录：" + $dir)
 Write-Host ("运行账户：" + $id.Name)
+Write-Host '提示：安装过程全自动，请勿手动双击 FanGuard.exe（它是 SYSTEM 后台任务，由本脚本负责安装与启动）。' -ForegroundColor DarkGray
 
 # ---- ASUS System Control Interface 驱动检查 ----
 $sc = Get-PnpDevice -Class System -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'ASUS System Control Interface' } | Select-Object -First 1
@@ -217,8 +218,9 @@ if ($NoStartup) {
 
 Write-Host ''
 Write-Host '安装完成。' -ForegroundColor Green
+Write-Host '  日常使用：单击任务栏右下角的温度图标（如 C48/G39）即可打开悬浮面板；请勿直接双击 FanGuard.exe，它已在后台以 SYSTEM 计划任务运行。' -ForegroundColor Green
 Write-Host ("  配置文件：" + (Join-Path $dir 'fanguard.ini') + "（修改后重启 AsusFanGuard 任务生效，如 LowPercent 各机型需按实测调整）")
 Write-Host ("  运行日志：" + (Join-Path $dir 'fangard.log'))
 Write-Host ("  状态文件：" + (Join-Path $dir 'status.json'))
-Write-Host '  卸载命令：powershell -ExecutionPolicy Bypass -File ".\uninstall.ps1"'
+Write-Host '  卸载方法：双击 卸载.bat，或执行 powershell -ExecutionPolicy Bypass -File ".\uninstall.ps1"'
 exit 0

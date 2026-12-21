@@ -1,0 +1,87 @@
+﻿AsusFanGuard 安装说明（必读）
+================================
+
+【重要：不要直接双击 FanGuard.exe】
+FanGuard.exe 是后台守护程序，必须由安装脚本注册成“SYSTEM 计划任务”后自动运行。
+直接双击它不会生效，只会提示“请勿直接双击运行”。
+请按下面的步骤用“安装.bat”安装。
+
+
+一、安装（3 步）
+--------------
+1. 把整个压缩包解压到一个文件夹（例如 D:\Tools\AsusFanGuard）。
+   注意：要整个文件夹一起用，不要只把某个 exe 单独拷出来！
+   文件夹里应包含：
+     FanGuard.exe、TempTray.exe、install.ps1、uninstall.ps1、
+     fanguard.ini、temptray.ini、安装.bat、卸载.bat、安装说明.txt
+
+2. 双击运行【安装.bat】。弹出“用户账户控制”窗口时点“是”。
+   （如果双击没反应或想手动执行：右键“开始”按钮 → 选择“终端(管理员)”或
+     “Windows PowerShell(管理员)”，然后依次输入：
+        cd /d "你的解压文件夹路径"
+        powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
+    ）
+
+3. 等待脚本自动跑完（约 15~25 秒）。期间任务栏会闪一下，这是脚本在重启
+   “Windows 资源管理器”让托盘图标常驻显示，属正常现象。
+   看到“安装完成”即安装成功：任务栏右下角会出现两行温度图标
+   （例如 C48 / G39），单击该图标即可展开温度面板。
+
+
+二、安装脚本会自动完成的事
+------------------------
+- 检查华硕驱动（ASUS System Control Interface v3）是否安装；
+- 以 SYSTEM 权限做只读探测（不会改动风扇），确认支持后才继续安装；
+- 自动从本机华硕驱动目录提取 AsusWinIO64.dll 放到程序目录；
+- 创建开机计划任务 AsusFanGuard（SYSTEM 权限）并立即启动风扇守护；
+- 设置托盘程序 TempTray 开机自启、以普通权限启动，并设为任务栏常驻显示。
+
+
+三、如果失败或看不到图标
+----------------------
+1) 提示“缺少 AsusWinIO64.dll” / “未找到 AsusWinIO64.dll”：
+   先安装或更新 MyASUS / Armoury Crate（会安装 ASUS System Control
+   Interface v3 驱动），然后重新双击【安装.bat】。
+   如仍找不到，可从 https://github.com/Karmel0x/AsusFanControl/releases
+   下载 AsusWinIO64.dll 放到本文件夹后重试。
+
+2) 探测显示 fanCount <= 0 或“探测未通过”：
+   说明本机没有开放风扇控制接口，或驱动版本不匹配，脚本会自动中止。
+   请打开“设备管理器 → 系统设备”，确认有 “ASUS System Control
+   Interface v3”；更新/重装 MyASUS 后再试。
+   若该机型确实不支持此接口，则本工具无法使用。
+
+3) 安装成功但任务栏看不到温度图标：
+   重启一次“Windows 资源管理器”（任务管理器 → 找到“Windows 资源管理器”
+   → 右键“重新启动”）；或打开 设置 → 个性化 → 任务栏 → 其他系统托盘
+   图标，把“CPU / GPU 温度”打开。
+   也可以点任务栏的 ^ 展开隐藏图标，把温度图标拖到任务栏上。
+
+4) 想调整风扇转速：
+   用记事本打开程序目录下的 fanguard.ini，修改 LowPercent 等参数后，
+   在“任务计划程序”中右键 AsusFanGuard → 结束/运行，或执行：
+     powershell -Command "Stop-ScheduledTask -TaskName AsusFanGuard; Start-ScheduledTask -TaskName AsusFanGuard"
+
+
+四、卸载
+--------
+双击运行【卸载.bat】（同样在“用户账户控制”里点“是”）。
+脚本会停止并删除计划任务、把风扇交回 BIOS 自动控制、清理开机自启与托盘设置。
+之后可手动删除整个程序文件夹。
+（若卸载后风扇状态异常，重启一次电脑即可完全复位。）
+
+
+五、常见问题
+------------
+Q：为什么之前会报 “System.DllNotFoundException: 无法加载 DLL ‘AsusWinIO64.dll’”？
+A：因为直接双击了 FanGuard.exe，而同目录没有 AsusWinIO64.dll（它来自华硕
+   驱动，不随压缩包分发，只有安装脚本会自动提取）。按上面步骤运行
+   【安装.bat】即可。
+
+Q：为什么必须用管理员 / SYSTEM？
+A：华硕驱动限制该风扇接口只对 SYSTEM 权限开放（普通管理员也会读不到）。
+   安装脚本会自动创建以 SYSTEM 运行的计划任务。
+
+Q：托盘图标的 C / G 是什么意思？
+A：上排 C = CPU 温度，下排 G = GPU 温度；单击图标弹出悬浮面板可看
+   CPU/GPU 温度、风扇转速、当前风扇模式与保护上限。

@@ -37,7 +37,7 @@ foreach ($f in 'fanguard.ini', 'temptray.ini') {
         Write-Host ("  保留已有配置：" + $f + "（如需覆盖请加 -ForceConfig）") -ForegroundColor Gray
     }
 }
-foreach ($f in 'install.ps1', 'uninstall.ps1') {
+foreach ($f in 'install.ps1', 'uninstall.ps1', '安装.bat', '卸载.bat', '安装说明.txt') {
     Copy-Item -LiteralPath (Join-Path $scripts $f) -Destination (Join-Path $bin $f) -Force
 }
 

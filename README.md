@@ -63,17 +63,24 @@
 
 ### 方式一：直接使用 Release 包（推荐）
 
-1. 到 [Releases](../../releases) 下载最新 zip 并解压到任意目录（如 `C:\Tools\AsusFanGuard`）；
-2. 右键“以管理员身份运行”PowerShell，进入解压后的目录：
-   ```powershell
-   # 只读探测，确认机型兼容（不改动风扇）
-   powershell -ExecutionPolicy Bypass -File .\install.ps1 -ProbeOnly
+1. 到 [Releases](../../releases) 下载最新 zip，**把整个压缩包解压到一个文件夹**（例如 `D:\Tools\AsusFanGuard`）。  
+   ⚠️ 不要只把其中某个 exe 单独拷出来——文件夹里必须同时有：`FanGuard.exe`、`TempTray.exe`、`install.ps1`、`uninstall.ps1`、`fanguard.ini`、`temptray.ini`、`安装.bat`、`卸载.bat`、`安装说明.txt`。
+2. **双击 `安装.bat`**，在“用户账户控制”弹窗中点“是”。脚本会自动完成：驱动检查 → SYSTEM 只读探测 → 提取 `AsusWinIO64.dll` → 创建 SYSTEM 计划任务并启动守护 → 配置并启动托盘面板 → 设置 Win11 托盘图标常驻。期间任务栏会闪一下（脚本重启一次资源管理器让图标常驻），约 15~25 秒，看到“安装完成”即可。
+3. 安装成功后，任务栏右下角会出现两行温度图标（如 `C48` / `G39`），**单击图标**即可展开悬浮面板。
 
-   # 安装并立即让任务栏图标常驻（会重启一次资源管理器）
-   powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
-   ```
+也可以手动用管理员 PowerShell 执行（与 `安装.bat` 等价）：
+```powershell
+cd /d "解压后的文件夹路径"
+# 只读探测，确认机型兼容（不改动风扇）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -ProbeOnly
 
-> `AsusWinIO64.dll` 是华硕驱动的组件，不随本仓库分发；`build.ps1` 与 `install.ps1` 会自动从本机驱动目录（`DriverStore\...\asussci2.inf_amd64_*\ASUSSystemAnalysis\AsusWinIO64.dll`）提取。若提取失败，请先安装 MyASUS / Armoury Crate，或从 [Karmel0x/AsusFanControl](https://github.com/Karmel0x/AsusFanControl/releases) 获取 `AsusWinIO64.dll` 放到程序目录。
+# 安装并立即让任务栏图标常驻（会重启一次资源管理器）
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
+```
+
+> 压缩包里不包含 `AsusWinIO64.dll` 是正常的：它是华硕驱动（ASUS System Control Interface v3）的组件，`install.ps1` 会自动从本机驱动目录提取。若提取失败，请先安装/更新 MyASUS 或 Armoury Crate，或从 [Karmel0x/AsusFanControl](https://github.com/Karmel0x/AsusFanControl/releases) 获取 `AsusWinIO64.dll` 放到程序目录后重试。
+>
+> 更详细的一步步图文说明（含常见报错处理）见压缩包内的 `安装说明.txt`。
 
 ### 方式二：从源码构建
 
@@ -100,6 +107,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
 | `-RestartExplorer` | 安装完成后重启一次资源管理器，让新托盘图标常驻立即生效 |
 
 ### 卸载
+
+双击程序目录下的 **`卸载.bat`**（在“用户账户控制”中点“是”），或手动执行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1            # 保留程序文件
@@ -166,7 +175,10 @@ AsusFanGuard/
 │   └── temptray.ini         # 面板配置模板
 ├── scripts/
 │   ├── install.ps1          # 一键部署（探测 / 任务 / 自启 / 托盘常驻）
-│   └── uninstall.ps1        # 卸载（交回 BIOS 自动 + 清理）
+│   ├── uninstall.ps1        # 卸载（交回 BIOS 自动 + 清理）
+│   ├── 安装.bat             # 双击即可安装（自动请求管理员权限并运行 install.ps1）
+│   ├── 卸载.bat             # 双击即可卸载（自动请求管理员权限并运行 uninstall.ps1）
+│   └── 安装说明.txt         # 随 Release 分发的安装说明
 ├── assets/                  # README 预览图
 ├── build.ps1                # 编译到 bin\ 并准备运行文件
 ├── bin/                     # 构建输出 & 本机运行目录（.gitignore）
