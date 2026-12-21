@@ -1,0 +1,16 @@
+# 构建输出与本机运行目录
+bin/
+*.exe
+*.dll
+*.log
+*.log.old
+status.json
+fangard.state
+probe.txt
+*.tmp
+*.bak
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store
