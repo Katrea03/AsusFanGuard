@@ -37,6 +37,7 @@ static class FanGuard
     static readonly string ConfigPath = Path.Combine(BaseDir, "fanguard.ini");
     static readonly string StatusPath = Path.Combine(BaseDir, "status.json");
     static readonly string StatePath = Path.Combine(BaseDir, "fangard.state");
+    static readonly string ResetPath = Path.Combine(BaseDir, "fangard.reset");
 
     static int lowPct = 10;
     static int learnedMinPct = 0;
@@ -415,6 +416,28 @@ static class FanGuard
             bool resumeGap = elapsedSec > pollSec + 2.0;
             try
             {
+                if (File.Exists(ResetPath))
+                {
+                    try { File.Delete(ResetPath); } catch { }
+                    learnedMinPct = 0;
+                    SaveState();
+                    stallCount = 0;
+                    healthyStreak = 0;
+                    coolStreak = 0;
+                    stallIgnoreUntil = DateTime.UtcNow.AddSeconds(25);
+                    if (lowMode)
+                    {
+                        currentPct = FloorPct();
+                        ApplyLow(count, currentPct);
+                        lastApply = DateTime.UtcNow;
+                    }
+                    int rstCpu = (int)Thermal_Read_Cpu_Temperature();
+                    int rstGpu = ReadGpuTemp();
+                    int[] rstRpm = ReadRpm(count);
+                    Log("reset requested -> learned minimum manual duty cleared; " + (lowMode ? ("re-applied " + currentPct + "%") : "currently BIOS auto") + " (fans " + Join(rstRpm) + " rpm)");
+                    WriteStatus(rstCpu, rstGpu, rstRpm, lowMode, lowMode ? currentPct : 0);
+                    continue;
+                }
                 if (resumeGap)
                 {
                     stallCount = 0;

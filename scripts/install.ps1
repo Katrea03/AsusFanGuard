@@ -55,6 +55,12 @@ Write-Host ("安装目录：" + $dir)
 Write-Host ("运行账户：" + $id.Name)
 Write-Host '提示：安装过程全自动，请勿手动双击 FanGuard.exe（它是 SYSTEM 后台任务，由本脚本负责安装与启动）。' -ForegroundColor DarkGray
 
+# 允许当前用户对程序目录写入（TempTray 需要保存面板样式、写入重置触发文件 fangard.reset 等）
+try {
+    & icacls $dir /grant ($id.Name + ":(OI)(CI)M") /Q | Out-Null
+    Write-Host '[权限] 已授予当前用户对安装目录的修改权限' -ForegroundColor Gray
+} catch { }
+
 # ---- ASUS System Control Interface 驱动检查 ----
 $sc = Get-PnpDevice -Class System -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'ASUS System Control Interface' } | Select-Object -First 1
 if ($sc) {

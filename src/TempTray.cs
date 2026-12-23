@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -127,6 +128,79 @@ class IconBuilder
     }
 }
 
+static class AppInfo
+{
+    public const string Version = "1.1.0";
+    public const string ReleasesUrl = "https://github.com/Katrea03/AsusFanGuard/releases";
+    public const string LatestApiUrl = "https://api.github.com/repos/Katrea03/AsusFanGuard/releases/latest";
+}
+
+static class UpdateChecker
+{
+    static int busy = 0;
+
+    public static void CheckAsync(string currentVersion, Action<string, string> onResult)
+    {
+        if (Interlocked.CompareExchange(ref busy, 1, 0) != 0) return;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            try
+            {
+                try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; } catch { }
+                HttpWebRequest req = (HttpWebRequest)WebRequest.Create(AppInfo.LatestApiUrl);
+                req.UserAgent = "AsusFanGuard/" + currentVersion;
+                req.Accept = "application/vnd.github+json";
+                req.Timeout = 7000;
+                req.ReadWriteTimeout = 7000;
+                using (HttpWebResponse resp = (HttpWebResponse)req.GetResponse())
+                using (StreamReader sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string json = sr.ReadToEnd();
+                    Match mt = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+                    if (mt.Success)
+                    {
+                        string latest = mt.Groups[1].Value.Trim();
+                        string url = AppInfo.ReleasesUrl + "/tag/" + Uri.EscapeDataString(latest);
+                        if (IsNewer(latest, currentVersion) && onResult != null) onResult(latest, url);
+                    }
+                }
+            }
+            catch { }
+            finally { Interlocked.Exchange(ref busy, 0); }
+        });
+    }
+
+    static bool IsNewer(string latest, string current)
+    {
+        int[] a = ParseVer(latest);
+        int[] b = ParseVer(current);
+        for (int i = 0; i < 3; i++)
+        {
+            if (a[i] > b[i]) return true;
+            if (a[i] < b[i]) return false;
+        }
+        return false;
+    }
+
+    static int[] ParseVer(string v)
+    {
+        int[] r = new int[3];
+        if (string.IsNullOrEmpty(v)) return r;
+        v = v.Trim();
+        if (v.StartsWith("v", StringComparison.OrdinalIgnoreCase)) v = v.Substring(1);
+        int cut = v.IndexOfAny(new char[] { '-', '+', ' ' });
+        if (cut >= 0) v = v.Substring(0, cut);
+        string[] parts = v.Split('.');
+        for (int i = 0; i < 3 && i < parts.Length; i++)
+        {
+            int n;
+            int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out n);
+            r[i] = n;
+        }
+        return r;
+    }
+}
+
 class TrayPopup : Form
 {
     [DllImport("dwmapi.dll")]
@@ -160,6 +234,14 @@ class TrayPopup : Form
     readonly System.Windows.Forms.Timer hoverTimer;
     bool hoveringRefresh;
     bool showRefreshTip;
+    string updateVersion = null;
+    string updateUrl = null;
+    RectangleF updateBadgeRect = RectangleF.Empty;
+    RectangleF footerRect = RectangleF.Empty;
+    string noticeText = null;
+    bool noticeAlert = false;
+    DateTime noticeUntil = DateTime.MinValue;
+    readonly System.Windows.Forms.Timer noticeTimer;
 
     readonly RectangleF refreshRect = new RectangleF(LW - 70, 8, 30, 30);
     readonly RectangleF closeRect = new RectangleF(LW - 38, 8, 30, 30);
@@ -200,6 +282,23 @@ class TrayPopup : Form
                 Invalidate();
             }
         };
+        noticeTimer = new System.Windows.Forms.Timer();
+        noticeTimer.Tick += delegate
+        {
+            noticeTimer.Stop();
+            if (Visible) Invalidate();
+        };
+    }
+
+    public void ShowNotice(string text, int ms, bool isAlert)
+    {
+        noticeText = text;
+        noticeAlert = isAlert;
+        noticeUntil = DateTime.UtcNow.AddMilliseconds(ms);
+        noticeTimer.Stop();
+        noticeTimer.Interval = Math.Max(500, ms + 60);
+        noticeTimer.Start();
+        if (Visible) Invalidate();
     }
 
     void HideHoverTip()
@@ -283,8 +382,9 @@ class TrayPopup : Form
         base.OnMouseMove(e);
         PointF lp = new PointF(e.X / s, e.Y / s);
         bool overRefresh = refreshRect.Contains(lp);
-        bool overButton = overRefresh || closeRect.Contains(lp);
-        Cursor = overButton ? Cursors.Hand : Cursors.Default;
+        bool overClose = closeRect.Contains(lp);
+        bool overUpdate = !string.IsNullOrEmpty(updateVersion) && (footerRect.Contains(lp) || updateBadgeRect.Contains(lp));
+        Cursor = (overRefresh || overClose || overUpdate) ? Cursors.Hand : Cursors.Default;
         if (overRefresh != hoveringRefresh)
         {
             hoveringRefresh = overRefresh;
@@ -316,6 +416,7 @@ class TrayPopup : Form
         {
             try { animTimer.Stop(); animTimer.Dispose(); } catch { }
             try { hoverTimer.Stop(); hoverTimer.Dispose(); } catch { }
+            try { noticeTimer.Stop(); noticeTimer.Dispose(); } catch { }
         }
         base.Dispose(disposing);
     }
@@ -345,6 +446,24 @@ class TrayPopup : Form
     {
         data = d ?? new StatusData();
         if (Visible) Invalidate();
+    }
+
+    public void SetUpdateInfo(string version, string url)
+    {
+        bool changed = updateVersion != version || updateUrl != url;
+        updateVersion = version;
+        updateUrl = url;
+        if (changed && Visible) Invalidate();
+    }
+
+    void OpenUpdatePage()
+    {
+        try
+        {
+            string url = string.IsNullOrEmpty(updateUrl) ? AppInfo.ReleasesUrl : updateUrl;
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch { }
     }
 
     public void ShowNearCursor(StatusData d)
@@ -414,6 +533,12 @@ class TrayPopup : Form
             Hide();
             return;
         }
+        if (!string.IsNullOrEmpty(updateVersion) && (footerRect.Contains(lp) || updateBadgeRect.Contains(lp)))
+        {
+            HideHoverTip();
+            OpenUpdatePage();
+            return;
+        }
     }
 
     protected override void OnPaint(PaintEventArgs e)
@@ -448,6 +573,31 @@ class TrayPopup : Form
 
         float refreshCx = refreshRect.X + refreshRect.Width / 2f;
         float refreshCy = refreshRect.Y + refreshRect.Height / 2f;
+        if (!string.IsNullOrEmpty(updateVersion))
+        {
+            using (Font fBadge = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            {
+                string badgeText = "↑新版";
+                SizeF bsz = g.MeasureString(badgeText, fBadge);
+                float bw = Math.Max(50f, (float)Math.Ceiling(bsz.Width) + 16f);
+                float bh = 21f;
+                updateBadgeRect = new RectangleF(refreshCx - 15f - 6f - bw, refreshCy - bh / 2f, bw, bh);
+                using (GraphicsPath bp = RoundedRect(updateBadgeRect, bh / 2f))
+                {
+                    using (SolidBrush fill = new SolidBrush(Color.FromArgb(232, 249, 240)))
+                        g.FillPath(fill, bp);
+                    using (Pen border = new Pen(Color.FromArgb(52, 200, 134), 1.2f))
+                        g.DrawPath(border, bp);
+                }
+                using (SolidBrush tb = new SolidBrush(Color.FromArgb(32, 166, 111)))
+                using (StringFormat bsf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString(badgeText, fBadge, tb, updateBadgeRect, bsf);
+            }
+        }
+        else
+        {
+            updateBadgeRect = RectangleF.Empty;
+        }
         if (hoveringRefresh || showRefreshTip)
         {
             using (SolidBrush hb = new SolidBrush(Color.FromArgb(236, 236, 236)))
@@ -481,19 +631,34 @@ class TrayPopup : Form
         float pillY = cardY + cardH + 10f;
         float pillH = 30f;
         RectangleF pill = new RectangleF(padX, pillY, LW - padX * 2f, pillH);
+        bool notice = !string.IsNullOrEmpty(noticeText) && DateTime.UtcNow < noticeUntil;
         bool alert = !d.Ok || d.Stale;
+        bool alertLook = alert || (notice && noticeAlert);
         using (GraphicsPath path = RoundedRect(pill, pillH / 2f))
         {
-            using (SolidBrush fill = new SolidBrush(alert ? Color.FromArgb(253, 239, 237) : Color.White))
+            using (SolidBrush fill = new SolidBrush(alertLook ? Color.FromArgb(253, 239, 237) : Color.White))
                 g.FillPath(fill, path);
-            using (Pen border = new Pen(alert ? Color.FromArgb(245, 204, 198) : ColCardBorder, 1f))
+            using (Pen border = new Pen(alertLook ? Color.FromArgb(245, 204, 198) : ColCardBorder, 1f))
                 g.DrawPath(border, path);
         }
+        footerRect = pill;
+        string footerText = FooterText(d);
+        Color footerColor = alert ? Color.FromArgb(185, 68, 54) : Color.FromArgb(70, 70, 70);
+        if (notice)
+        {
+            footerText = noticeText;
+            footerColor = noticeAlert ? Color.FromArgb(185, 68, 54) : Color.FromArgb(36, 168, 112);
+        }
+        else if (!alert && !string.IsNullOrEmpty(updateVersion))
+        {
+            footerText = "发现新版本 v" + updateVersion.TrimStart('v', 'V') + " · 点击查看并更新";
+            footerColor = Color.FromArgb(36, 168, 112);
+        }
         using (Font fFooter = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-        using (SolidBrush bFooter = new SolidBrush(alert ? Color.FromArgb(185, 68, 54) : Color.FromArgb(70, 70, 70)))
+        using (SolidBrush bFooter = new SolidBrush(footerColor))
         using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
         {
-            g.DrawString(FooterText(d), fFooter, bFooter, pill, sf);
+            g.DrawString(footerText, fFooter, bFooter, pill, sf);
         }
         if (showRefreshTip) DrawRefreshTip(g);
     }
@@ -719,6 +884,466 @@ class TrayPopup : Form
     }
 }
 
+class QuickMenu : Form
+{
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+    [DllImport("user32.dll")]
+    static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    const float MW = 286f;
+    const float RowH = 30f;
+    const float PadX = 12f;
+
+    static readonly Color ColWhite = Color.White;
+    static readonly Color ColDivider = Color.FromArgb(236, 236, 234);
+    static readonly Color ColHover = Color.FromArgb(243, 243, 241);
+    static readonly Color ColAccent = Color.FromArgb(54, 199, 129);
+    static readonly Color ColAccentDark = Color.FromArgb(32, 166, 111);
+    static readonly Color ColSegBg = Color.FromArgb(238, 238, 236);
+    static readonly Color ColSegBorder = Color.FromArgb(226, 226, 224);
+    static readonly Color ColIcon = Color.FromArgb(58, 58, 58);
+    static readonly Color ColSwitchOff = Color.FromArgb(206, 206, 204);
+
+    float s = 1f;
+    float layoutHeight = 344f;
+
+    public DateTime LastDeactivatedUtc = DateTime.MinValue;
+    public GaugeStyle Style = GaugeStyle.Ring;
+    public bool StartupEnabled = false;
+    public string VersionText = AppInfo.Version;
+    string updateVersion = null;
+    string updateUrl = null;
+
+    RectangleF segRect, segRingRect, segTicksRect, divider1, divider2;
+    RectangleF rowPanelRect, rowRefreshRect, rowLogRect, rowCfgRect, rowResetRect, rowStartupRect, rowAboutRect, rowExitRect;
+    int hoverRow = -1;
+    int hoverSeg = -1;
+
+    public event EventHandler OpenPanelRequested;
+    public event EventHandler RefreshRequested;
+    public event EventHandler OpenLogRequested;
+    public event EventHandler OpenConfigRequested;
+    public event EventHandler ResetLearningRequested;
+    public event EventHandler ToggleStartupRequested;
+    public event EventHandler AboutRequested;
+    public event EventHandler ExitRequested;
+    public event EventHandler PanelStyleChanged;
+
+    public QuickMenu()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        TopMost = true;
+        StartPosition = FormStartPosition.Manual;
+        KeyPreview = true;
+        Text = "AsusFanGuard";
+        BackColor = ColWhite;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        ComputeLayout();
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get { CreateParams cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        try { int pref = 2; DwmSetWindowAttribute(Handle, 33, ref pref, sizeof(int)); } catch { }
+    }
+
+    public void SetUpdateInfo(string version, string url)
+    {
+        updateVersion = version;
+        updateUrl = url;
+        if (Visible) Invalidate();
+    }
+
+    void ComputeLayout()
+    {
+        float y = 10f;
+        y += 28f;
+        y += 18f;
+        segRect = new RectangleF(PadX, y, MW - PadX * 2f, 30f);
+        float innerW = segRect.Width - 4f;
+        float half = innerW / 2f;
+        segRingRect = new RectangleF(segRect.X + 2f, segRect.Y + 2f, half, 26f);
+        segTicksRect = new RectangleF(segRect.X + 2f + half, segRect.Y + 2f, half, 26f);
+        y += 30f + 10f;
+        divider1 = new RectangleF(PadX, y, MW - PadX * 2f, 1f);
+        y += 8f;
+        rowPanelRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        rowRefreshRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        rowLogRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        rowCfgRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        rowResetRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        rowStartupRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        y += 6f;
+        divider2 = new RectangleF(PadX, y, MW - PadX * 2f, 1f);
+        y += 8f;
+        rowAboutRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        rowExitRect = new RectangleF(6f, y, MW - 12f, RowH); y += RowH;
+        y += 8f;
+        layoutHeight = y;
+    }
+
+    public void ShowNearCursor()
+    {
+        ComputeLayout();
+        try { uint dpi = GetDpiForWindow(Handle); if (dpi >= 96) s = dpi / 96f; } catch { s = 1f; }
+        ClientSize = new Size((int)Math.Ceiling(MW * s), (int)Math.Ceiling(layoutHeight * s));
+        Point c = Cursor.Position;
+        Rectangle wa = Screen.FromPoint(c).WorkingArea;
+        int x = c.X - Width + (int)(46 * s);
+        int maxX = wa.Right - Width - (int)(8 * s);
+        int minX = wa.Left + (int)(8 * s);
+        if (x > maxX) x = maxX;
+        if (x < minX) x = minX;
+        int y = wa.Bottom - Height - (int)(8 * s);
+        Location = new Point(x, y);
+        hoverRow = -1;
+        hoverSeg = -1;
+        Show();
+        Activate();
+        Invalidate();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        LastDeactivatedUtc = DateTime.UtcNow;
+        hoverRow = -1;
+        hoverSeg = -1;
+        Hide();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.KeyCode == Keys.Escape) { e.Handled = true; LastDeactivatedUtc = DateTime.UtcNow; Hide(); return; }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        hoverRow = -1;
+        hoverSeg = -1;
+        Cursor = Cursors.Default;
+        Invalidate();
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        PointF lp = new PointF(e.X / s, e.Y / s);
+        int row = -1;
+        if (rowPanelRect.Contains(lp)) row = 0;
+        else if (rowRefreshRect.Contains(lp)) row = 1;
+        else if (rowLogRect.Contains(lp)) row = 2;
+        else if (rowCfgRect.Contains(lp)) row = 3;
+        else if (rowResetRect.Contains(lp)) row = 4;
+        else if (rowStartupRect.Contains(lp)) row = 5;
+        else if (rowAboutRect.Contains(lp)) row = 6;
+        else if (rowExitRect.Contains(lp)) row = 7;
+        int seg = -1;
+        if (segRingRect.Contains(lp)) seg = 0;
+        else if (segTicksRect.Contains(lp)) seg = 1;
+        if (row != hoverRow || seg != hoverSeg)
+        {
+            hoverRow = row;
+            hoverSeg = seg;
+            Invalidate();
+        }
+        Cursor = (row >= 0 || seg >= 0) ? Cursors.Hand : Cursors.Default;
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        PointF lp = new PointF(e.X / s, e.Y / s);
+        if (segRingRect.Contains(lp)) { SelectStyle(GaugeStyle.Ring); return; }
+        if (segTicksRect.Contains(lp)) { SelectStyle(GaugeStyle.Ticks); return; }
+        if (rowPanelRect.Contains(lp)) { HandleRowClick(0); return; }
+        if (rowRefreshRect.Contains(lp)) { HandleRowClick(1); return; }
+        if (rowLogRect.Contains(lp)) { HandleRowClick(2); return; }
+        if (rowCfgRect.Contains(lp)) { HandleRowClick(3); return; }
+        if (rowResetRect.Contains(lp)) { HandleRowClick(4); return; }
+        if (rowStartupRect.Contains(lp)) { HandleRowClick(5); return; }
+        if (rowAboutRect.Contains(lp)) { HandleRowClick(6); return; }
+        if (rowExitRect.Contains(lp)) { HandleRowClick(7); return; }
+    }
+
+    void SelectStyle(GaugeStyle style)
+    {
+        if (Style == style) return;
+        Style = style;
+        Invalidate();
+        EventHandler h = PanelStyleChanged;
+        if (h != null) h(this, EventArgs.Empty);
+    }
+
+    void HideThenRaise(EventHandler h)
+    {
+        LastDeactivatedUtc = DateTime.UtcNow;
+        Hide();
+        if (h != null) h(this, EventArgs.Empty);
+    }
+
+    void HandleRowClick(int row)
+    {
+        switch (row)
+        {
+            case 0: HideThenRaise(OpenPanelRequested); break;
+            case 1: HideThenRaise(RefreshRequested); break;
+            case 2: HideThenRaise(OpenLogRequested); break;
+            case 3: HideThenRaise(OpenConfigRequested); break;
+            case 4: HideThenRaise(ResetLearningRequested); break;
+            case 5:
+                {
+                    EventHandler h = ToggleStartupRequested;
+                    if (h != null) h(this, EventArgs.Empty);
+                    Invalidate();
+                    break;
+                }
+            case 6: HideThenRaise(AboutRequested); break;
+            case 7: HideThenRaise(ExitRequested); break;
+        }
+    }
+
+    public void SimulateHoverRowForTest(int row) { hoverRow = row; hoverSeg = -1; Invalidate(); }
+    public void SimulateSegmentForTest(int index) { SelectStyle(index == 1 ? GaugeStyle.Ticks : GaugeStyle.Ring); }
+    public void SimulateRowForTest(int row) { HandleRowClick(row); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.Clear(ColWhite);
+        g.ScaleTransform(s, s);
+        DrawAll(g);
+    }
+
+    void DrawAll(Graphics g)
+    {
+        using (Font fTitle = new Font("Microsoft YaHei UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (Font fSmall = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font fLabel = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font fRow = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font fSeg = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (Font fSegSel = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (SolidBrush bDark = new SolidBrush(ColTextDarkName))
+        using (SolidBrush bGray = new SolidBrush(ColTextGrayName))
+        using (SolidBrush bAccent = new SolidBrush(ColAccentDark))
+        {
+            float hy = 24f;
+            DrawGaugeIcon(g, PadX + 8f, hy, 1.0f);
+            g.DrawString("AsusFanGuard", fTitle, bDark, PadX + 22f, 14f);
+            string ver = "v" + VersionText;
+            SizeF vsz = g.MeasureString(ver, fSmall);
+            g.DrawString(ver, fSmall, bGray, MW - PadX - vsz.Width, 18f);
+
+            g.DrawString("面板样式（全局）", fLabel, bGray, PadX + 2f, segRect.Y - 17f);
+
+            using (GraphicsPath bgp = RoundedRect(segRect, 9f))
+            using (SolidBrush bg = new SolidBrush(ColSegBg))
+                g.FillPath(bg, bgp);
+            DrawSegment(g, segRingRect, "圆环", Style == GaugeStyle.Ring, hoverSeg == 0, fSeg, fSegSel, bDark, bGray, bAccent);
+            DrawSegment(g, segTicksRect, "分段刻度", Style == GaugeStyle.Ticks, hoverSeg == 1, fSeg, fSegSel, bDark, bGray, bAccent);
+
+            using (SolidBrush db = new SolidBrush(ColDivider))
+            {
+                g.FillRectangle(db, divider1);
+                g.FillRectangle(db, divider2);
+            }
+
+            DrawRow(g, rowPanelRect, 0, "打开温度面板", fRow, bDark, null);
+            DrawRow(g, rowRefreshRect, 1, "立即刷新", fRow, bDark, null);
+            DrawRow(g, rowLogRect, 2, "打开守护日志", fRow, bDark, null);
+            DrawRow(g, rowCfgRect, 3, "打开风扇配置", fRow, bDark, null);
+            DrawRow(g, rowResetRect, 4, "重置最低转速学习", fRow, bDark, null);
+            DrawRow(g, rowStartupRect, 5, "开机自动启动", fRow, bDark, "toggle");
+            DrawRow(g, rowAboutRect, 6, "关于 AsusFanGuard", fRow, bDark, "about");
+            DrawRow(g, rowExitRect, 7, "退出", fRow, bDark, null);
+        }
+    }
+
+    static readonly Color ColTextDarkName = Color.FromArgb(28, 28, 28);
+    static readonly Color ColTextGrayName = Color.FromArgb(150, 150, 148);
+
+    void DrawSegment(Graphics g, RectangleF r, string text, bool selected, bool hover, Font fSeg, Font fSegSel, SolidBrush bDark, SolidBrush bGray, SolidBrush bAccent)
+    {
+        if (selected)
+        {
+            using (GraphicsPath p = RoundedRect(r, 8f))
+            {
+                using (SolidBrush fill = new SolidBrush(Color.White)) g.FillPath(fill, p);
+                using (Pen border = new Pen(ColSegBorder, 1f)) g.DrawPath(border, p);
+            }
+        }
+        using (SolidBrush b = selected ? bDark : (hover ? bAccent : bGray))
+        using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            g.DrawString(text, selected ? fSegSel : fSeg, b, r, sf);
+    }
+
+    void DrawRow(Graphics g, RectangleF row, int index, string text, Font fRow, SolidBrush bDark, string right)
+    {
+        bool hover = hoverRow == index;
+        if (hover)
+        {
+            using (GraphicsPath p = RoundedRect(row, 7f))
+            using (SolidBrush hb = new SolidBrush(ColHover))
+                g.FillPath(hb, p);
+        }
+        float cy = row.Y + row.Height / 2f;
+        DrawRowIcon(g, index, row.X + 16f, cy);
+        RectangleF tr = new RectangleF(row.X + 32f, row.Y, row.Width - 32f - 64f, row.Height);
+        using (SolidBrush tb = new SolidBrush(ColTextDarkName))
+        using (StringFormat sf = new StringFormat { LineAlignment = StringAlignment.Center, Alignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap })
+            g.DrawString(text, fRow, tb, tr, sf);
+        float pad = 12f;
+        if (right == "toggle")
+        {
+            float tw = 34f, th = 18f;
+            RectangleF toggle = new RectangleF(row.Right - pad - tw, cy - th / 2f, tw, th);
+            using (GraphicsPath tp = RoundedRect(toggle, th / 2f))
+            using (SolidBrush tf = new SolidBrush(StartupEnabled ? ColAccent : ColSwitchOff))
+                g.FillPath(tf, tp);
+            float kd = 14f;
+            float kx = StartupEnabled ? (toggle.Right - kd - 2f) : (toggle.X + 2f);
+            using (SolidBrush kb = new SolidBrush(Color.White))
+                g.FillEllipse(kb, kx, cy - kd / 2f, kd, kd);
+        }
+        else if (right == "about")
+        {
+            using (Font fSmall = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (SolidBrush gb = new SolidBrush(ColTextGrayName))
+            using (SolidBrush ab = new SolidBrush(ColAccentDark))
+            using (StringFormat rf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
+            {
+                string vt = "v" + VersionText;
+                if (!string.IsNullOrEmpty(updateVersion))
+                {
+                    SizeF us = g.MeasureString("有新版", fSmall);
+                    RectangleF ur = new RectangleF(row.Right - pad - us.Width - 2f, row.Y, us.Width + 2f, row.Height);
+                    g.DrawString("有新版", fSmall, ab, ur, rf);
+                    SizeF vs = g.MeasureString(vt + "  ", fSmall);
+                    RectangleF vr = new RectangleF(ur.X - vs.Width, row.Y, vs.Width, row.Height);
+                    g.DrawString(vt, fSmall, gb, vr, rf);
+                }
+                else
+                {
+                    SizeF vs = g.MeasureString(vt, fSmall);
+                    RectangleF vr = new RectangleF(row.Right - pad - vs.Width - 2f, row.Y, vs.Width + 2f, row.Height);
+                    g.DrawString(vt, fSmall, gb, vr, rf);
+                }
+            }
+        }
+    }
+
+    void DrawGaugeIcon(Graphics g, float cx, float cy, float scale)
+    {
+        using (Pen p = new Pen(ColIcon, 1.6f))
+        using (SolidBrush b = new SolidBrush(ColIcon))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+            float r = 6.2f * scale;
+            g.DrawArc(p, cx - r, cy - r, r * 2f, r * 2f, 135f, 270f);
+            g.DrawLine(p, cx, cy, cx + 3.2f * scale, cy - 3.4f * scale);
+            g.FillEllipse(b, cx - 1.3f * scale, cy - 1.3f * scale, 2.6f * scale, 2.6f * scale);
+        }
+    }
+
+    void DrawArcArrow(Graphics g, float cx, float cy, float r, float startAngle, float sweep, Pen p, SolidBrush b, bool clockwise)
+    {
+        g.DrawArc(p, cx - r, cy - r, r * 2f, r * 2f, startAngle, sweep);
+        float endAngle = startAngle + sweep;
+        double a = endAngle * Math.PI / 180.0;
+        float cos = (float)Math.Cos(a), sin = (float)Math.Sin(a);
+        PointF end = new PointF(cx + r * cos, cy + r * sin);
+        PointF tan = clockwise ? new PointF(-sin, cos) : new PointF(sin, -cos);
+        PointF nrm = new PointF(cos, sin);
+        PointF[] arrow = new PointF[3];
+        arrow[0] = new PointF(end.X + tan.X * 2.8f, end.Y + tan.Y * 2.8f);
+        arrow[1] = new PointF(end.X - tan.X * 0.3f + nrm.X * 2.2f, end.Y - tan.Y * 0.3f + nrm.Y * 2.2f);
+        arrow[2] = new PointF(end.X - tan.X * 0.3f - nrm.X * 2.2f, end.Y - tan.Y * 0.3f - nrm.Y * 2.2f);
+        g.FillPolygon(b, arrow);
+    }
+
+    void DrawRowIcon(Graphics g, int row, float cx, float cy)
+    {
+        using (Pen p = new Pen(ColIcon, 1.6f))
+        using (SolidBrush b = new SolidBrush(ColIcon))
+        {
+            p.StartCap = LineCap.Round; p.EndCap = LineCap.Round; p.LineJoin = LineJoin.Round;
+            switch (row)
+            {
+                case 0:
+                    {
+                        float r = 5.9f;
+                        g.DrawArc(p, cx - r, cy - r, r * 2f, r * 2f, 135f, 270f);
+                        g.DrawLine(p, cx, cy, cx + 3.0f, cy - 3.2f);
+                        g.FillEllipse(b, cx - 1.2f, cy - 1.2f, 2.4f, 2.4f);
+                        break;
+                    }
+                case 1:
+                    DrawArcArrow(g, cx, cy, 5.6f, 35f, 285f, p, b, true);
+                    break;
+                case 2:
+                    using (GraphicsPath doc = RoundedRect(new RectangleF(cx - 5.2f, cy - 6.6f, 10.4f, 13.2f), 1.8f)) g.DrawPath(p, doc);
+                    g.DrawLine(p, cx - 2.6f, cy - 2.4f, cx + 2.6f, cy - 2.4f);
+                    g.DrawLine(p, cx - 2.6f, cy + 0.2f, cx + 2.6f, cy + 0.2f);
+                    g.DrawLine(p, cx - 2.6f, cy + 2.8f, cx + 0.8f, cy + 2.8f);
+                    break;
+                case 3:
+                    g.DrawLine(p, cx - 6f, cy - 3.6f, cx + 6f, cy - 3.6f);
+                    g.DrawLine(p, cx - 6f, cy, cx + 6f, cy);
+                    g.DrawLine(p, cx - 6f, cy + 3.6f, cx + 6f, cy + 3.6f);
+                    g.FillEllipse(b, cx + 1.6f - 1.8f, cy - 3.6f - 1.8f, 3.6f, 3.6f);
+                    g.FillEllipse(b, cx - 2.4f - 1.8f, cy - 1.8f, 3.6f, 3.6f);
+                    g.FillEllipse(b, cx + 2.8f - 1.8f, cy + 3.6f - 1.8f, 3.6f, 3.6f);
+                    break;
+                case 4:
+                    DrawArcArrow(g, cx, cy, 5.6f, -35f, -285f, p, b, false);
+                    break;
+                case 5:
+                    g.DrawArc(p, cx - 5.8f, cy - 5.4f, 11.6f, 11.6f, -50f, 280f);
+                    g.DrawLine(p, cx, cy - 6.8f, cx, cy - 0.6f);
+                    break;
+                case 6:
+                    g.DrawEllipse(p, cx - 6.4f, cy - 6.4f, 12.8f, 12.8f);
+                    g.FillEllipse(b, cx - 1.1f, cy - 4.1f, 2.2f, 2.2f);
+                    g.DrawLine(p, cx, cy - 0.8f, cx, cy + 3.4f);
+                    break;
+                case 7:
+                    g.DrawLines(p, new PointF[] { new PointF(cx - 0.8f, cy - 6f), new PointF(cx - 5.4f, cy - 6f), new PointF(cx - 5.4f, cy + 6f), new PointF(cx - 0.8f, cy + 6f) });
+                    g.DrawLine(p, cx - 2.2f, cy, cx + 5.6f, cy);
+                    g.DrawLines(p, new PointF[] { new PointF(cx + 2.4f, cy - 3.0f), new PointF(cx + 5.7f, cy), new PointF(cx + 2.4f, cy + 3.0f) });
+                    break;
+            }
+        }
+    }
+
+    static GraphicsPath RoundedRect(RectangleF r, float radius)
+    {
+        GraphicsPath p = new GraphicsPath();
+        float d = radius * 2f;
+        if (d > r.Width) d = r.Width;
+        if (d > r.Height) d = r.Height;
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}
+
 class TrayContext : ApplicationContext
 {
     readonly string baseDir;
@@ -731,10 +1356,7 @@ class TrayContext : ApplicationContext
 
     readonly NotifyIcon ni;
     readonly System.Windows.Forms.Timer timer;
-    readonly ContextMenuStrip menu;
-    readonly ToolStripMenuItem miStartup;
-    readonly ToolStripMenuItem miRing;
-    readonly ToolStripMenuItem miTicks;
+    readonly QuickMenu quickMenu;
     readonly TrayPopup popup;
     GaugeStyle gaugeStyle;
 
@@ -742,6 +1364,13 @@ class TrayContext : ApplicationContext
     string lastIconKey = "";
     string lastTip = "";
     StatusData lastData = new StatusData();
+
+    readonly object updateLock = new object();
+    string pendingUpdateVersion;
+    string pendingUpdateUrl;
+    string updateVersion;
+    string updateUrl;
+    DateTime lastUpdateCheckUtc = DateTime.MinValue;
 
     public TrayContext()
     {
@@ -768,44 +1397,24 @@ class TrayContext : ApplicationContext
             popup.SetData(lastData);
         };
 
-        menu = new ContextMenuStrip();
-        ToolStripMenuItem miPanel = new ToolStripMenuItem("打开温度面板(&O)");
-        miPanel.Font = new Font(miPanel.Font, FontStyle.Bold);
-        miPanel.Click += delegate { OpenPopup(); };
-        ToolStripMenuItem miRefresh = new ToolStripMenuItem("立即刷新(&R)");
-        miRefresh.Click += delegate { Refresh(); };
-        ToolStripMenuItem miStyle = new ToolStripMenuItem("面板样式(&G)");
-        miRing = new ToolStripMenuItem("圆环");
-        miTicks = new ToolStripMenuItem("分段刻度");
-        miRing.Checked = gaugeStyle == GaugeStyle.Ring;
-        miTicks.Checked = gaugeStyle == GaugeStyle.Ticks;
-        miRing.Click += delegate { SetGaugeStyle(GaugeStyle.Ring); };
-        miTicks.Click += delegate { SetGaugeStyle(GaugeStyle.Ticks); };
-        miStyle.DropDownItems.Add(miRing);
-        miStyle.DropDownItems.Add(miTicks);
-        ToolStripMenuItem miLog = new ToolStripMenuItem("打开守护日志(&L)");
-        miLog.Click += delegate { OpenFile(logPath); };
-        ToolStripMenuItem miCfg = new ToolStripMenuItem("打开风扇配置(&C)");
-        miCfg.Click += delegate { OpenFile(configPath); };
-        miStartup = new ToolStripMenuItem("开机自动启动(&S)");
-        miStartup.CheckOnClick = false;
-        miStartup.Click += delegate { ToggleStartup(); };
-        ToolStripMenuItem miExit = new ToolStripMenuItem("退出(&X)");
-        miExit.Click += delegate { ExitApp(); };
-        menu.Items.Add(miPanel);
-        menu.Items.Add(miRefresh);
-        menu.Items.Add(miStyle);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(miLog);
-        menu.Items.Add(miCfg);
-        menu.Items.Add(miStartup);
-        menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(miExit);
-
-        miStartup.Checked = IsStartupEnabled();
+        quickMenu = new QuickMenu();
+        quickMenu.Style = gaugeStyle;
+        quickMenu.OpenPanelRequested += delegate { OpenPopup(); };
+        quickMenu.RefreshRequested += delegate { Refresh(); };
+        quickMenu.OpenLogRequested += delegate { OpenFile(logPath); };
+        quickMenu.OpenConfigRequested += delegate { OpenFile(configPath); };
+        quickMenu.ResetLearningRequested += delegate { DoResetLearning(); };
+        quickMenu.PanelStyleChanged += delegate { SetGaugeStyle(quickMenu.Style); };
+        quickMenu.ToggleStartupRequested += delegate
+        {
+            ToggleStartup();
+            quickMenu.StartupEnabled = IsStartupEnabled();
+            quickMenu.Invalidate();
+        };
+        quickMenu.AboutRequested += delegate { OpenReleasesPage(); };
+        quickMenu.ExitRequested += delegate { ExitApp(); };
 
         ni = new NotifyIcon();
-        ni.ContextMenuStrip = menu;
         ni.Text = "CPU / GPU 温度";
         ni.Visible = true;
         ni.MouseClick += OnTrayMouseClick;
@@ -821,6 +1430,7 @@ class TrayContext : ApplicationContext
         timer.Start();
 
         Refresh();
+        CheckForUpdates();
     }
 
     [DllImport("user32.dll")]
@@ -828,15 +1438,29 @@ class TrayContext : ApplicationContext
 
     void OnTrayMouseClick(object sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left) return;
-        if (popup.Visible)
+        if (e.Button == MouseButtons.Left)
         {
-            popup.LastDeactivatedUtc = DateTime.UtcNow;
-            popup.Hide();
+            if (popup.Visible)
+            {
+                popup.LastDeactivatedUtc = DateTime.UtcNow;
+                popup.Hide();
+                return;
+            }
+            if ((DateTime.UtcNow - popup.LastDeactivatedUtc).TotalMilliseconds < 300) return;
+            OpenPopup();
             return;
         }
-        if ((DateTime.UtcNow - popup.LastDeactivatedUtc).TotalMilliseconds < 300) return;
-        OpenPopup();
+        if (e.Button == MouseButtons.Right)
+        {
+            if (quickMenu.Visible)
+            {
+                quickMenu.LastDeactivatedUtc = DateTime.UtcNow;
+                quickMenu.Hide();
+                return;
+            }
+            if ((DateTime.UtcNow - quickMenu.LastDeactivatedUtc).TotalMilliseconds < 300) return;
+            OpenQuickMenu();
+        }
     }
 
     void OpenPopup()
@@ -846,11 +1470,75 @@ class TrayContext : ApplicationContext
         popup.StartRefreshAnimation();
     }
 
+    void OpenQuickMenu()
+    {
+        Refresh();
+        quickMenu.Style = gaugeStyle;
+        quickMenu.StartupEnabled = IsStartupEnabled();
+        quickMenu.VersionText = AppInfo.Version;
+        quickMenu.SetUpdateInfo(updateVersion, updateUrl);
+        quickMenu.ShowNearCursor();
+    }
+
+    void DoResetLearning()
+    {
+        string resetPath = Path.Combine(baseDir, "fangard.reset");
+        try
+        {
+            File.WriteAllText(resetPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), new UTF8Encoding(false));
+            OpenPopup();
+            popup.ShowNotice("已重置最低转速学习，正在恢复手动转速…", 4000, false);
+        }
+        catch (Exception ex)
+        {
+            OpenPopup();
+            popup.ShowNotice("重置失败：无法写入程序目录（" + ex.Message + "）", 5000, true);
+        }
+    }
+
+    void OpenReleasesPage()
+    {
+        try
+        {
+            string url = string.IsNullOrEmpty(updateUrl) ? AppInfo.ReleasesUrl : updateUrl;
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    void CheckForUpdates()
+    {
+        lastUpdateCheckUtc = DateTime.UtcNow;
+        UpdateChecker.CheckAsync(AppInfo.Version, delegate(string ver, string url)
+        {
+            lock (updateLock) { pendingUpdateVersion = ver; pendingUpdateUrl = url; }
+        });
+    }
+
+    void ApplyPendingUpdate()
+    {
+        string pv = null, pu = null;
+        lock (updateLock)
+        {
+            pv = pendingUpdateVersion;
+            pu = pendingUpdateUrl;
+            pendingUpdateVersion = null;
+            pendingUpdateUrl = null;
+        }
+        if (!string.IsNullOrEmpty(pv))
+        {
+            updateVersion = pv;
+            updateUrl = pu;
+            popup.SetUpdateInfo(updateVersion, updateUrl);
+            quickMenu.SetUpdateInfo(updateVersion, updateUrl);
+        }
+        if ((DateTime.UtcNow - lastUpdateCheckUtc).TotalHours >= 6.0) CheckForUpdates();
+    }
+
     void SetGaugeStyle(GaugeStyle style)
     {
         gaugeStyle = style;
-        miRing.Checked = style == GaugeStyle.Ring;
-        miTicks.Checked = style == GaugeStyle.Ticks;
+        quickMenu.Style = style;
         popup.SetStyle(style);
         SaveStyle(style);
     }
@@ -892,6 +1580,7 @@ class TrayContext : ApplicationContext
     {
         try { timer.Stop(); } catch { }
         try { popup.Dispose(); } catch { }
+        try { quickMenu.Dispose(); } catch { }
         try { ni.Visible = false; ni.Dispose(); } catch { }
         try { if (currentIcon != null) currentIcon.Dispose(); } catch { }
         ExitThread();
@@ -935,7 +1624,7 @@ class TrayContext : ApplicationContext
             }
         }
         catch { }
-        miStartup.Checked = IsStartupEnabled();
+        quickMenu.StartupEnabled = IsStartupEnabled();
     }
 
     StatusData LoadStatus()
@@ -1071,6 +1760,7 @@ class TrayContext : ApplicationContext
         }
 
         if (popup.Visible) popup.SetData(d);
+        ApplyPendingUpdate();
     }
 
     protected override void Dispose(bool disposing)
@@ -1079,8 +1769,8 @@ class TrayContext : ApplicationContext
         {
             try { timer.Dispose(); } catch { }
             try { popup.Dispose(); } catch { }
+            try { quickMenu.Dispose(); } catch { }
             try { ni.Visible = false; ni.Dispose(); } catch { }
-            try { menu.Dispose(); } catch { }
             try { if (currentIcon != null) currentIcon.Dispose(); } catch { }
         }
         base.Dispose(disposing);
@@ -1094,13 +1784,15 @@ static class Program
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
 
-    static void RunSelfTest(string outDir, string styleArg)
+    static void RunSelfTest(string outDir, string styleArg, bool withUpdate, bool withNotice)
     {
         Directory.CreateDirectory(outDir);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         TrayPopup p = new TrayPopup();
         p.Style = (styleArg == "ticks") ? GaugeStyle.Ticks : GaugeStyle.Ring;
+        if (withUpdate) p.SetUpdateInfo("2.1.27", AppInfo.ReleasesUrl);
+        if (withNotice) p.ShowNotice("已重置最低转速学习，正在恢复手动转速…", 4000, false);
         int requests = 0;
         p.RefreshRequested += delegate { requests++; };
         StatusData d = new StatusData();
@@ -1140,6 +1832,41 @@ static class Program
         p.Hide();
     }
 
+    static void RunMenuSelfTest(string outDir, bool withUpdate)
+    {
+        Directory.CreateDirectory(outDir);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        QuickMenu m = new QuickMenu();
+        m.Style = GaugeStyle.Ring;
+        m.StartupEnabled = true;
+        m.VersionText = AppInfo.Version;
+        if (withUpdate) m.SetUpdateInfo("2.1.27", AppInfo.ReleasesUrl);
+        int styleHits = 0, startupHits = 0, refreshHits = 0, exitHits = 0, resetHits = 0;
+        m.PanelStyleChanged += delegate { styleHits++; };
+        m.ToggleStartupRequested += delegate { startupHits++; m.StartupEnabled = !m.StartupEnabled; };
+        m.ResetLearningRequested += delegate { resetHits++; };
+        m.RefreshRequested += delegate { refreshHits++; };
+        m.ExitRequested += delegate { exitHits++; };
+        m.ShowNearCursor();
+        Pump(250);
+        SaveForm(m, Path.Combine(outDir, "menu.png"));
+        m.SimulateHoverRowForTest(1);
+        Pump(120);
+        SaveForm(m, Path.Combine(outDir, "menu_hover.png"));
+        m.SimulateSegmentForTest(1);
+        Pump(100);
+        SaveForm(m, Path.Combine(outDir, "menu_ticks.png"));
+        m.SimulateRowForTest(4);
+        m.SimulateRowForTest(5);
+        m.SimulateRowForTest(1);
+        m.SimulateRowForTest(7);
+        File.WriteAllText(Path.Combine(outDir, "menu_result.txt"),
+            "style=" + m.Style + " styleHits=" + styleHits + " resetHits=" + resetHits + " startupHits=" + startupHits + " refreshHits=" + refreshHits + " exitHits=" + exitHits + " startupEnabled=" + m.StartupEnabled,
+            new UTF8Encoding(false));
+        m.Hide();
+    }
+
     static void SaveForm(Form f, string path)
     {
         using (Bitmap bmp = new Bitmap(f.Width, f.Height))
@@ -1167,7 +1894,16 @@ static class Program
 
         if (args != null && args.Length >= 2 && args[0] == "--testui")
         {
-            try { RunSelfTest(args[1], args.Length >= 3 ? args[2] : "ring"); } catch (Exception ex) { try { File.WriteAllText(Path.Combine(args[1], "error.txt"), ex.ToString()); } catch { } }
+            bool withUpdate = Array.IndexOf(args, "update") >= 0;
+            bool withNotice = Array.IndexOf(args, "notice") >= 0;
+            string styleArg = Array.IndexOf(args, "ticks") >= 0 ? "ticks" : "ring";
+            try { RunSelfTest(args[1], styleArg, withUpdate, withNotice); } catch (Exception ex) { try { File.WriteAllText(Path.Combine(args[1], "error.txt"), ex.ToString()); } catch { } }
+            return;
+        }
+        if (args != null && args.Length >= 2 && args[0] == "--testmenu")
+        {
+            bool withUpdate = args.Length >= 3 && args[2] == "update";
+            try { RunMenuSelfTest(args[1], withUpdate); } catch (Exception ex) { try { File.WriteAllText(Path.Combine(args[1], "error.txt"), ex.ToString()); } catch { } }
             return;
         }
 
