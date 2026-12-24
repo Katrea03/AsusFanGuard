@@ -794,6 +794,12 @@ class CardForm : Form
         AutoScaleMode = AutoScaleMode.None;
         BackColor = Ui.WindowBg;
         Font = new Font("Microsoft YaHei UI", 12f);
+        try
+        {
+            Icon appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (appIcon != null) Icon = appIcon;
+        }
+        catch { }
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
     }
 

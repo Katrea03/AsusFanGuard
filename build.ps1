@@ -28,11 +28,11 @@ Write-Host '[2/6] 编译 TempTray.exe'
 if ($LASTEXITCODE -ne 0) { Write-Host 'TempTray 编译失败' -ForegroundColor Red; exit 1 }
 
 Write-Host '[3/6] 编译 Setup.exe'
-& $csc -nologo -optimize+ -platform:x64 -target:winexe -win32manifest:"$src\app.manifest" -out:"$bin\Setup.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\Setup.cs" "$src\InstallerUi.cs"
+& $csc -nologo -optimize+ -platform:x64 -target:winexe -win32manifest:"$src\app.manifest" -win32icon:"$src\setup.ico" -out:"$bin\Setup.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\Setup.cs" "$src\InstallerUi.cs"
 if ($LASTEXITCODE -ne 0) { Write-Host 'Setup 编译失败' -ForegroundColor Red; exit 1 }
 
 Write-Host '[4/6] 编译 Uninstall.exe'
-& $csc -nologo -optimize+ -platform:x64 -target:winexe -win32manifest:"$src\app.manifest" -out:"$bin\Uninstall.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\Uninstall.cs" "$src\InstallerUi.cs"
+& $csc -nologo -optimize+ -platform:x64 -target:winexe -win32manifest:"$src\app.manifest" -win32icon:"$src\uninstall.ico" -out:"$bin\Uninstall.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\Uninstall.cs" "$src\InstallerUi.cs"
 if ($LASTEXITCODE -ne 0) { Write-Host 'Uninstall 编译失败' -ForegroundColor Red; exit 1 }
 
 Write-Host '[5/6] 复制配置模板与安装脚本'
