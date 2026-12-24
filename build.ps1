@@ -45,7 +45,7 @@ foreach ($f in 'fanguard.ini', 'temptray.ini') {
         Write-Host ("  保留已有配置：" + $f + "（如需覆盖请加 -ForceConfig）") -ForegroundColor Gray
     }
 }
-foreach ($f in 'install.ps1', 'uninstall.ps1', '安装.bat', '卸载.bat', '安装说明.txt') {
+foreach ($f in 'install.ps1', 'uninstall.ps1', '安装说明.txt') {
     Copy-Item -LiteralPath (Join-Path $scripts $f) -Destination (Join-Path $bin $f) -Force
 }
 foreach ($f in 'README.md', 'SECURITY.md', 'LICENSE') {
@@ -69,6 +69,5 @@ if (-not (Test-Path $dll)) {
 
 Write-Host ''
 Write-Host ('构建完成，输出目录：' + $bin) -ForegroundColor Green
-Write-Host '安装：双击 bin\Setup.exe（或 安装.bat），也可以管理员 PowerShell 执行：'
-Write-Host '  powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer'
+Write-Host '安装：双击 bin\Setup.exe 运行安装向导；卸载：运行 Uninstall.exe'
 exit 0

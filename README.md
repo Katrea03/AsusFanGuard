@@ -95,37 +95,24 @@
 | 独显 | GPU 温度依赖 NVIDIA 驱动（`nvml.dll` / `nvidia-smi`）；非 N 卡时 GPU 列显示 `--` |
 | 权限 | 安装/卸载需要管理员权限（UAC）；风扇守护以 SYSTEM 计划任务运行；托盘面板为普通用户权限 |
 
-不同代际的天选 / TUF 机型 EC 行为不同，安装脚本会先以 SYSTEM 权限做**只读探测**（不改变风扇状态），只有读到 `fanCount > 0` 才继续安装；未通过时会中止并提示原因。
+不同代际的天选 / TUF 机型 EC 行为不同，安装向导会先以 SYSTEM 权限做**只读探测**（不改变风扇状态），只有读到 `fanCount > 0` 才继续安装；未通过时会中止并提示原因。
 
 ## 安装部署
 
-> **请勿直接双击 `FanGuard.exe`**：它是需要以 SYSTEM 身份运行的后台守护进程，必须由安装脚本注册为计划任务并由它启动；直接运行（或缺少 `AsusWinIO64.dll` 时）无法正常工作。日常使用只需要托盘面板，由安装程序自动配置。
+> **请勿直接双击 `FanGuard.exe`**：它是需要以 SYSTEM 身份运行的后台守护进程，必须由安装向导注册为计划任务并由它启动；直接运行（或缺少 `AsusWinIO64.dll` 时）无法正常工作。日常使用只需要托盘面板，由安装向导自动配置。
 
 ### 方式一：使用 Release 包（推荐）
 
 1. 到 [Releases](../../releases) 下载最新 zip，**把整个压缩包解压到一个文件夹**（例如 `D:\Tools\AsusFanGuard`）。  
-   ⚠️ 不要只把其中某个 exe 单独拷出来——文件夹里应同时包含：`Setup.exe`、`Uninstall.exe`、`FanGuard.exe`、`TempTray.exe`、`install.ps1`、`uninstall.ps1`、`fanguard.ini`、`temptray.ini`、`安装.bat`、`卸载.bat`、`安装说明.txt`。
-2. **双击 `Setup.exe`**，在“用户账户控制”弹窗中点“是”，按向导完成：欢迎页 → 环境检测（驱动检查 + SYSTEM 只读探测 + DLL 提取）→ 安装选项 → 自动安装。约 15~30 秒；默认勾选“重启资源管理器让图标常驻”，期间任务栏会闪一下。
+   ⚠️ 不要只把其中某个 exe 单独拷出来——文件夹里应同时包含：`Setup.exe`、`Uninstall.exe`、`FanGuard.exe`、`TempTray.exe`、`install.ps1`、`uninstall.ps1`、`fanguard.ini`、`temptray.ini`、`安装说明.txt`。
+2. **双击 `Setup.exe`**，在“用户账户控制”弹窗中点“是”，按向导完成：欢迎页 → 环境检测（驱动检查 + SYSTEM 只读探测 + DLL 提取）→ 安装选项 → 自动安装。约 15~30 秒；默认勾选“重启资源管理器让图标常驻”，期间任务栏会闪一下，不会弹出文件资源管理器窗口。
 3. 安装成功后，任务栏右下角会出现两行温度图标（如 `C48` / `G39`），**单击图标**即可展开悬浮面板。
 
-`安装.bat` 作为兜底保留：存在 `Setup.exe` 时它会直接启动向导；不存在时回退到 `install.ps1`。
-
-也可以手动用管理员 PowerShell 执行（与 Setup.exe 使用同一套安装引擎）：
-
-```powershell
-cd /d "解压后的文件夹路径"
-# 只读探测，确认机型兼容（不改动风扇）
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -ProbeOnly
-
-# 安装并立即让任务栏图标常驻（会重启一次资源管理器）
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
-```
-
-> 脚本检测到非管理员时会自动通过 UAC 重新以管理员身份启动自身，并把完整过程写入 `%TEMP%\AsusFanGuard-install.log`。直接运行 `install.ps1` 与双击 `安装.bat` 效果相同。
+> 压缩包里不包含 `AsusWinIO64.dll` 是正常的：它是华硕驱动（ASUS System Control Interface v3）的组件，安装向导会自动从本机驱动目录提取。若提取失败，请先安装/更新 MyASUS 或 Armoury Crate，或从 [Karmel0x/AsusFanControl](https://github.com/Karmel0x/AsusFanControl/releases) 获取 `AsusWinIO64.dll` 放到安装包目录后重试。
 >
-> 压缩包里不包含 `AsusWinIO64.dll` 是正常的：它是华硕驱动（ASUS System Control Interface v3）的组件，安装程序会自动从本机驱动目录提取。若提取失败，请先安装/更新 MyASUS 或 Armoury Crate，或从 [Karmel0x/AsusFanControl](https://github.com/Karmel0x/AsusFanControl/releases) 获取 `AsusWinIO64.dll` 放到安装包目录后重试。
+> 安装全程会写入 `%TEMP%\AsusFanGuard-install.log`；失败时向导会直接显示错误摘要和日志路径。
 >
-> 更详细的一步步图文说明（含常见报错处理）见压缩包内的 `安装说明.txt`。
+> 更详细的一步步说明（含常见报错处理）见压缩包内的 `安装说明.txt`。
 
 ### 方式二：从源码构建
 
@@ -135,12 +122,10 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
 git clone https://github.com/Katrea03/AsusFanGuard.git
 cd AsusFanGuard
 powershell -ExecutionPolicy Bypass -File .\build.ps1
-cd bin
-# 双击 Setup.exe，或以管理员 PowerShell 执行：
-powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
+# 双击 bin\Setup.exe 安装
 ```
 
-`build.ps1` 会把 `src\*.cs` 编译到 `bin\`（`FanGuard.exe`、`TempTray.exe`、`Setup.exe`、`Uninstall.exe`），复制 `config\`、`scripts\`、`README.md`、`LICENSE`，并尝试提取 `AsusWinIO64.dll`；加 `-ForceConfig` 可用模板覆盖 `bin\` 里的已有配置。
+`build.ps1` 会把 `src\*.cs` 编译到 `bin\`（`FanGuard.exe`、`TempTray.exe`、`Setup.exe`、`Uninstall.exe`），复制 `config\`、`scripts\`、`README.md`、`SECURITY.md`、`LICENSE`，并尝试提取 `AsusWinIO64.dll`；加 `-ForceConfig` 可用模板覆盖 `bin\` 里的已有配置。
 
 ### 安装位置与权限（v1.2.0 起）
 
@@ -154,41 +139,13 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
 - “重置最低转速学习”改为通过全局命名事件 `Global\AsusFanGuard.Reset` 通知守护进程：普通用户只有 `SetEvent` 权限（SDDL 授予 Authenticated Users `EVENT_MODIFY_STATE`），不再需要向程序目录写触发文件；
 - 从 v1.1.0 及更早版本升级时，安装脚本会停止旧任务、迁移 `fanguard.ini` / `temptray.ini` / `fangard.state`、重新注册任务，并清理旧安装目录与旧通知区域记录。
 
-### install.ps1 参数
+### 安装 / 卸载引擎
 
-| 参数 | 说明 |
-| --- | --- |
-| （无） | 完整安装：环境检测 → 停止旧版本 → 复制到安全目录 → 写配置 → 收紧 ACL → 注册守护任务并等待状态 → 启动托盘 → 设置任务栏常驻 → 清理旧版本 |
-| `-ProbeOnly` | 只做驱动检查与 SYSTEM 只读探测，不安装（兼容旧用法） |
-| `-CheckOnly` | 只做环境检测并输出 `[FG]` 检测标记（Setup.exe 环境检测页使用） |
-| `-Force` | 探测未通过也强制安装（不推荐） |
-| `-NoStartup` | 不写入 TempTray 开机自启（单独使用时会同时跳过启动托盘，除非另指定 `-NoLaunch`） |
-| `-NoLaunch` | 不启动托盘程序（仍可写入开机自启） |
-| `-RestartExplorer` | 安装完成后以当前登录用户的普通令牌重启一次资源管理器，让托盘图标常驻立即生效 |
-| `-LowPercent N` | 手动低转速占空比（1–100，向导推荐 10–40） |
-| `-Style ring\|ticks` | 托盘面板样式 |
-| `-CpuHighC / -GpuHighC` | 温度保护上限（°C） |
-| `-CpuResumeC / -GpuResumeC / -ResumePolls` | 恢复手动低转速的阈值与连续采样次数 |
-| `-InstallDir PATH` | 程序安装目录（默认 `%ProgramFiles%\AsusFanGuard`） |
-| `-DataDir PATH` | 运行数据目录（默认 `%ProgramData%\AsusFanGuard`） |
-| `-LogPath PATH` | 日志文件（默认 `%TEMP%\AsusFanGuard-install.log`） |
-| `-Silent` | 不暂停、供 GUI 调用 |
+`install.ps1` 与 `uninstall.ps1` 是 `Setup.exe` / `Uninstall.exe` 向导后台使用的安装引擎（单一逻辑来源），随安装包一起分发，日常使用不需要手动运行。`Setup.exe` 会按向导选项传入参数并捕获阶段标记与日志。
 
 ### 卸载
 
-推荐双击程序目录下的 **`Uninstall.exe`**（或安装包里的 `Uninstall.exe` / `卸载.bat`），在“用户账户控制”中确认后按向导操作：可勾选是否删除程序文件与运行数据；向导会停止守护任务、以 SYSTEM 执行 `FanGuard.exe --auto` 把风扇交回 BIOS 自动控制、清理开机自启与托盘图标设置。`Uninstall.exe` 会自动复制到临时目录运行，确保待删除目录不被自身占用。
-
-也可以手动执行：
-
-```powershell
-# 只移除任务 / 自启 / 托盘设置，保留程序文件与数据
-powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
-
-# 同时删除程序目录与运行数据 / 用户配置
-powershell -ExecutionPolicy Bypass -File .\uninstall.ps1 -RemoveFiles -RemoveData
-```
-
-`uninstall.ps1` 参数：`-RemoveFiles`（删除程序目录及检测到的旧版本目录）、`-RemoveData`（删除 `%ProgramData%\AsusFanGuard` 与 `%APPDATA%\AsusFanGuard`）、`-InstallDir`、`-DataDir`、`-LogPath`（默认 `%TEMP%\AsusFanGuard-uninstall.log`）、`-Silent`。非管理员运行时同样会自动请求 UAC。
+双击程序目录下的 **`Uninstall.exe`**（或安装包里的 `Uninstall.exe`），在“用户账户控制”中确认后按向导操作：可勾选是否删除程序文件与运行数据；向导会停止守护任务、以 SYSTEM 执行 `FanGuard.exe --auto` 把风扇交回 BIOS 自动控制、清理开机自启与托盘图标设置，并写入 `%TEMP%\AsusFanGuard-uninstall.log`。`Uninstall.exe` 会自动复制到临时目录运行，确保待删除目录不被自身占用；从解压目录运行卸载时也不会删除解压目录本身。
 
 ## 使用说明
 
@@ -270,10 +227,8 @@ AsusFanGuard/
 │   ├── fanguard.ini         # 守护配置模板
 │   └── temptray.ini         # 面板配置模板
 ├── scripts/
-│   ├── install.ps1          # 参数化 / 阶段化安装引擎（Setup.exe 与 CLI 共用）
-│   ├── uninstall.ps1        # 参数化卸载引擎（Uninstall.exe 与 CLI 共用）
-│   ├── 安装.bat             # 兜底入口：启动 Setup.exe，否则回退 install.ps1
-│   ├── 卸载.bat             # 兜底入口：启动 Uninstall.exe，否则回退 uninstall.ps1
+│   ├── install.ps1          # 参数化 / 阶段化安装引擎（Setup.exe 后台调用）
+│   ├── uninstall.ps1        # 参数化卸载引擎（Uninstall.exe 后台调用）
 │   └── 安装说明.txt         # 随 Release 分发的安装说明
 ├── assets/                  # README 预览图
 ├── build.ps1                # 编译到 bin\ 并准备运行文件
@@ -287,7 +242,7 @@ AsusFanGuard/
 **Q：运行/双击 `FanGuard.exe` 弹出 “System.DllNotFoundException: 无法加载 DLL ‘AsusWinIO64.dll’” 或控制台窗口？**
 A：`FanGuard.exe` 是给计划任务以 SYSTEM 调用的守护进程，**不要直接双击运行**。该报错说明 `FanGuard.exe` 同目录缺少 `AsusWinIO64.dll`（它属于华硕驱动组件，不随仓库/Release 分发）。请使用 `Setup.exe` 安装：安装向导会自动从本机华硕驱动目录提取 DLL、创建 SYSTEM 计划任务并启动托盘面板。如果确实需要手动运行，请把 64 位 `AsusWinIO64.dll` 放到 `FanGuard.exe` 同一目录；新版程序在直接运行时会给出安装提示而不是抛出原始异常。
 
-**Q：`Setup.exe` 提示环境检测未通过 / `-ProbeOnly` 显示 fanCount ≤ 0？**
+**Q：`Setup.exe` 提示环境检测未通过 / fanCount ≤ 0？**
 A：说明系统读不到 `AsusWinIO64` 的风扇接口。请确认设备管理器里存在 `ASUS System Control Interface v3` 且状态正常；尝试通过 MyASUS 更新/重装该驱动；或确认该机型是否支持此接口（部分新机型/其他品牌不可用）。华硕历史上有过驱动 3.1.41.0 导致第三方风扇工具失效的情况，如遇到可回退驱动版本（社区做法是降到 3.1.38.0）。安装失败时可在向导错误页打开 `%TEMP%\AsusFanGuard-install.log` 查看详情。
 
 **Q：为什么安装需要管理员权限 / 为什么风扇守护需要 SYSTEM？**

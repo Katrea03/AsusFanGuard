@@ -758,7 +758,7 @@ function Install-Full {
         Write-Host ('  当前状态：模式 ' + $j.mode + '，占空比 ' + $j.pct + '%，CPU ' + $j.cpu + '°C，风扇 ' + (@($j.fans) -join '/') + ' RPM') -ForegroundColor Green
     }
     Write-Host '  日常使用：单击任务栏右下角的温度图标（如 C48/G39）即可打开悬浮面板；请勿直接双击 FanGuard.exe。'
-    Write-Host '  卸载方法：运行程序目录下的 Uninstall.exe（或 卸载.bat），或执行 uninstall.ps1。'
+    Write-Host '  卸载方法：运行程序目录下的 Uninstall.exe（或重新运行安装包中的 Uninstall.exe）。'
 }
 
 $exitCode = 0

@@ -4,7 +4,7 @@
 【重要：不要直接双击 FanGuard.exe】
 FanGuard.exe 是后台守护程序，必须由安装程序注册为“SYSTEM 计划任务”后自动运行。
 直接双击它不会生效，只会提示“请勿直接双击运行”。
-请按下面步骤使用 Setup.exe（或 安装.bat）安装。
+请按下面步骤使用 Setup.exe 安装。
 
 
 一、安装（3 步）
@@ -13,20 +13,14 @@ FanGuard.exe 是后台守护程序，必须由安装程序注册为“SYSTEM 计
    注意：要整个文件夹一起用，不要只把某个 exe 单独拷出来！
    文件夹里应包含：
      Setup.exe、Uninstall.exe、FanGuard.exe、TempTray.exe、install.ps1、
-     uninstall.ps1、fanguard.ini、temptray.ini、安装.bat、卸载.bat、安装说明.txt
+     uninstall.ps1、fanguard.ini、temptray.ini、安装说明.txt
 
-2. 双击运行【Setup.exe】（或 安装.bat）。弹出“用户账户控制”窗口时点“是”。
+2. 双击运行【Setup.exe】。弹出“用户账户控制”窗口时点“是”。
    在向导中依次完成：欢迎页 → 环境检测 → 安装选项 → 自动安装。
    环境检测会以 SYSTEM 权限做只读探测（不会改动风扇），通常需要几秒钟。
 
 3. 等待向导显示“安装完成”即成功：任务栏右下角会出现两行温度图标
    （例如 C48 / G39），单击该图标即可展开温度面板。
-
-   也可以不使用界面，用管理员 PowerShell 执行（与 Setup.exe 使用同一套安装引擎）：
-     cd /d "你的解压文件夹路径"
-     powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer
-   只读探测（不改动风扇）：
-     powershell -ExecutionPolicy Bypass -File .\install.ps1 -ProbeOnly
 
 
 二、安装位置与安全说明（v1.2.0 起）
@@ -74,7 +68,7 @@ FanGuard.exe 是后台守护程序，必须由安装程序注册为“SYSTEM 计
 
 四、卸载
 --------
-双击运行【Uninstall.exe】（或 卸载.bat），在“用户账户控制”里点“是”。
+双击运行【Uninstall.exe】，在“用户账户控制”里点“是”。
 卸载向导会列出将清理的项目，并可勾选是否删除程序文件与运行数据；
 它会停止并删除计划任务、把风扇交回 BIOS 自动控制、清理开机自启与托盘设置。
 （若卸载后风扇状态异常，重启一次电脑即可完全复位。）
