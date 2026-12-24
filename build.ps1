@@ -1,4 +1,4 @@
-﻿# 编译 AsusFanGuard：src\*.cs -> bin\，并准备配置、安装脚本与依赖 DLL
+﻿# 编译 AsusFanGuard：src -> bin\，并准备配置、安装脚本、Setup/Uninstall 与依赖 DLL
 # 用法：powershell -ExecutionPolicy Bypass -File .\build.ps1 [-ForceConfig]
 [CmdletBinding()]
 param(
@@ -19,15 +19,23 @@ if (-not (Test-Path $csc)) {
 }
 if (-not (Test-Path $bin)) { New-Item -ItemType Directory -Path $bin | Out-Null }
 
-Write-Host '[1/4] 编译 FanGuard.exe'
+Write-Host '[1/6] 编译 FanGuard.exe'
 & $csc -nologo -optimize+ -platform:x64 -out:"$bin\FanGuard.exe" "$src\FanGuard.cs"
 if ($LASTEXITCODE -ne 0) { Write-Host 'FanGuard 编译失败' -ForegroundColor Red; exit 1 }
 
-Write-Host '[2/4] 编译 TempTray.exe'
+Write-Host '[2/6] 编译 TempTray.exe'
 & $csc -nologo -optimize+ -platform:x64 -target:winexe -out:"$bin\TempTray.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\TempTray.cs"
 if ($LASTEXITCODE -ne 0) { Write-Host 'TempTray 编译失败' -ForegroundColor Red; exit 1 }
 
-Write-Host '[3/4] 复制配置模板与安装脚本'
+Write-Host '[3/6] 编译 Setup.exe'
+& $csc -nologo -optimize+ -platform:x64 -target:winexe -win32manifest:"$src\app.manifest" -out:"$bin\Setup.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\Setup.cs" "$src\InstallerUi.cs"
+if ($LASTEXITCODE -ne 0) { Write-Host 'Setup 编译失败' -ForegroundColor Red; exit 1 }
+
+Write-Host '[4/6] 编译 Uninstall.exe'
+& $csc -nologo -optimize+ -platform:x64 -target:winexe -win32manifest:"$src\app.manifest" -out:"$bin\Uninstall.exe" -r:System.Windows.Forms.dll -r:System.Drawing.dll "$src\Uninstall.cs" "$src\InstallerUi.cs"
+if ($LASTEXITCODE -ne 0) { Write-Host 'Uninstall 编译失败' -ForegroundColor Red; exit 1 }
+
+Write-Host '[5/6] 复制配置模板与安装脚本'
 foreach ($f in 'fanguard.ini', 'temptray.ini') {
     $srcCfg = Join-Path $config $f
     $dstCfg = Join-Path $bin $f
@@ -40,8 +48,11 @@ foreach ($f in 'fanguard.ini', 'temptray.ini') {
 foreach ($f in 'install.ps1', 'uninstall.ps1', '安装.bat', '卸载.bat', '安装说明.txt') {
     Copy-Item -LiteralPath (Join-Path $scripts $f) -Destination (Join-Path $bin $f) -Force
 }
+foreach ($f in 'README.md', 'SECURITY.md', 'LICENSE') {
+    Copy-Item -LiteralPath (Join-Path $root $f) -Destination (Join-Path $bin $f) -Force
+}
 
-Write-Host '[4/4] 检查 AsusWinIO64.dll'
+Write-Host '[6/6] 检查 AsusWinIO64.dll'
 $dll = Join-Path $bin 'AsusWinIO64.dll'
 if (-not (Test-Path $dll)) {
     $cands = @(Get-ChildItem -Path (Join-Path $env:SystemRoot 'System32\DriverStore\FileRepository\asussci2.inf_amd64_*\ASUSSystemAnalysis\AsusWinIO64.dll') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
@@ -58,6 +69,6 @@ if (-not (Test-Path $dll)) {
 
 Write-Host ''
 Write-Host ('构建完成，输出目录：' + $bin) -ForegroundColor Green
-Write-Host '安装（管理员 PowerShell，在 bin 目录下运行）：'
+Write-Host '安装：双击 bin\Setup.exe（或 安装.bat），也可以管理员 PowerShell 执行：'
 Write-Host '  powershell -ExecutionPolicy Bypass -File .\install.ps1 -RestartExplorer'
 exit 0

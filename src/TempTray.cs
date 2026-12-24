@@ -14,6 +14,11 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyTitle("AsusFanGuard TempTray")]
+[assembly: System.Reflection.AssemblyProduct("AsusFanGuard")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+
 class StatusData
 {
     public bool Ok;
@@ -28,6 +33,7 @@ class StatusData
     public int CpuHigh = 80;
     public int GpuHigh = 80;
     public int PollSec = 2;
+    public string Hint = "";
     public long EpochMs;
     public string TimeStr = "";
     public int AgeSec = -1;
@@ -130,7 +136,7 @@ class IconBuilder
 
 static class AppInfo
 {
-    public const string Version = "1.1.0";
+    public const string Version = "1.2.0";
     public const string ReleasesUrl = "https://github.com/Katrea03/AsusFanGuard/releases";
     public const string LatestApiUrl = "https://api.github.com/repos/Katrea03/AsusFanGuard/releases/latest";
 }
@@ -674,6 +680,7 @@ class TrayPopup : Form
     {
         if (!d.Ok) return "正在等待守护进程数据...";
         if (d.Stale) return "数据已过期 " + d.AgeSec + " 秒 · 请检查 AsusFanGuard 任务";
+        if (d.Mode != "low" && !string.IsNullOrEmpty(d.Hint)) return "BIOS 自动等待降温 · 可调 CpuResumeC / LowPercent";
         string mode = d.Mode == "low" ? ("手动 " + d.Pct + "%") : "BIOS 自动";
         return mode + " · 保护上限 " + d.CpuHigh + "°C · " + d.AgeSec + " 秒前更新";
     }
@@ -1344,9 +1351,73 @@ class QuickMenu : Form
     }
 }
 
+static class NamedEvents
+{
+    public const string ResetName = "Global\\AsusFanGuard.Reset";
+    public const string ShowPanelName = "Local\\TempTray_ShowPanel";
+    public const string ShowPanelSddl = "D:(A;;GA;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)";
+    public const uint EventModifyState = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateEventW(ref SECURITY_ATTRIBUTES attributes, bool manualReset, bool initialState, string name);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr OpenEventW(uint access, bool inherit, string name);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint revision, out IntPtr sd, out uint sdSize);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ResetEvent(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetEvent(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr LocalFree(IntPtr mem);
+
+    public static IntPtr Create(string name, string sddl)
+    {
+        IntPtr sd = IntPtr.Zero;
+        try
+        {
+            uint sdSize;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(sddl, 1, out sd, out sdSize)) return IntPtr.Zero;
+            SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
+            sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+            sa.lpSecurityDescriptor = sd;
+            return CreateEventW(ref sa, false, false, name);
+        }
+        catch { return IntPtr.Zero; }
+        finally { if (sd != IntPtr.Zero) LocalFree(sd); }
+    }
+
+    public static IntPtr Open(string name, uint access)
+    {
+        try { return OpenEventW(access, false, name); } catch { return IntPtr.Zero; }
+    }
+
+    public static bool IsSignaled(IntPtr handle)
+    {
+        return handle != IntPtr.Zero && WaitForSingleObject(handle, 0) == 0;
+    }
+
+    public static void Reset(IntPtr handle) { if (handle != IntPtr.Zero) ResetEvent(handle); }
+    public static bool Signal(IntPtr handle) { return handle != IntPtr.Zero && SetEvent(handle); }
+    public static void Close(IntPtr handle) { if (handle != IntPtr.Zero) CloseHandle(handle); }
+}
+
 class TrayContext : ApplicationContext
 {
     readonly string baseDir;
+    readonly string userDataDir;
     readonly string statusPath;
     readonly string logPath;
     readonly string configPath;
@@ -1356,6 +1427,8 @@ class TrayContext : ApplicationContext
 
     readonly NotifyIcon ni;
     readonly System.Windows.Forms.Timer timer;
+    readonly System.Windows.Forms.Timer showTimer;
+    readonly IntPtr showEvent = IntPtr.Zero;
     readonly QuickMenu quickMenu;
     readonly TrayPopup popup;
     GaugeStyle gaugeStyle;
@@ -1375,10 +1448,12 @@ class TrayContext : ApplicationContext
     public TrayContext()
     {
         baseDir = AppDomain.CurrentDomain.BaseDirectory;
-        statusPath = Path.Combine(baseDir, "status.json");
-        logPath = Path.Combine(baseDir, "fangard.log");
-        configPath = Path.Combine(baseDir, "fanguard.ini");
-        trayIniPath = Path.Combine(baseDir, "temptray.ini");
+        string dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AsusFanGuard");
+        userDataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AsusFanGuard");
+        statusPath = Path.Combine(dataDir, "status.json");
+        logPath = Path.Combine(dataDir, "fangard.log");
+        configPath = Path.Combine(dataDir, "fanguard.ini");
+        trayIniPath = Path.Combine(userDataDir, "temptray.ini");
         exePath = Application.ExecutablePath;
 
         Size si = SystemInformation.SmallIconSize;
@@ -1428,6 +1503,23 @@ class TrayContext : ApplicationContext
         timer.Interval = 1000;
         timer.Tick += delegate { Refresh(); };
         timer.Start();
+
+        showEvent = NamedEvents.Create(NamedEvents.ShowPanelName, NamedEvents.ShowPanelSddl);
+        if (showEvent != IntPtr.Zero)
+        {
+            NamedEvents.Reset(showEvent);
+            showTimer = new System.Windows.Forms.Timer();
+            showTimer.Interval = 250;
+            showTimer.Tick += delegate
+            {
+                if (NamedEvents.IsSignaled(showEvent))
+                {
+                    NamedEvents.Reset(showEvent);
+                    OpenPopup();
+                }
+            };
+            showTimer.Start();
+        }
 
         Refresh();
         CheckForUpdates();
@@ -1482,17 +1574,35 @@ class TrayContext : ApplicationContext
 
     void DoResetLearning()
     {
-        string resetPath = Path.Combine(baseDir, "fangard.reset");
+        IntPtr h = IntPtr.Zero;
         try
         {
-            File.WriteAllText(resetPath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), new UTF8Encoding(false));
-            OpenPopup();
-            popup.ShowNotice("已重置最低转速学习，正在恢复手动转速…", 4000, false);
+            h = NamedEvents.Open(NamedEvents.ResetName, NamedEvents.EventModifyState);
+            if (h == IntPtr.Zero)
+            {
+                OpenPopup();
+                popup.ShowNotice("重置失败：守护进程未运行或尚未就绪", 5000, true);
+                return;
+            }
+            if (NamedEvents.Signal(h))
+            {
+                OpenPopup();
+                popup.ShowNotice("已重置最低转速学习，正在恢复手动转速…", 4000, false);
+            }
+            else
+            {
+                OpenPopup();
+                popup.ShowNotice("重置失败：无法通知守护进程", 5000, true);
+            }
         }
         catch (Exception ex)
         {
             OpenPopup();
-            popup.ShowNotice("重置失败：无法写入程序目录（" + ex.Message + "）", 5000, true);
+            popup.ShowNotice("重置失败：" + ex.Message, 5000, true);
+        }
+        finally
+        {
+            NamedEvents.Close(h);
         }
     }
 
@@ -1545,10 +1655,20 @@ class TrayContext : ApplicationContext
 
     GaugeStyle LoadStyle()
     {
+        GaugeStyle st = LoadStyleFrom(trayIniPath);
+        if (st != GaugeStyle.Ring || File.Exists(trayIniPath)) return st;
+        // 兼容旧版：配置曾在程序目录
+        string legacy = Path.Combine(baseDir, "temptray.ini");
+        if (File.Exists(legacy)) return LoadStyleFrom(legacy);
+        return GaugeStyle.Ring;
+    }
+
+    static GaugeStyle LoadStyleFrom(string path)
+    {
         try
         {
-            if (!File.Exists(trayIniPath)) return GaugeStyle.Ring;
-            foreach (string raw in File.ReadAllLines(trayIniPath))
+            if (!File.Exists(path)) return GaugeStyle.Ring;
+            foreach (string raw in File.ReadAllLines(path))
             {
                 string line = raw.Trim();
                 if (line.Length == 0 || line.StartsWith("#") || line.StartsWith(";")) continue;
@@ -1568,6 +1688,7 @@ class TrayContext : ApplicationContext
     {
         try
         {
+            Directory.CreateDirectory(userDataDir);
             string text = "# TempTray 配置（改完后重启 TempTray，或直接右键托盘图标 -> 面板样式 切换）\n" +
                           "# Style: ring = 圆环；ticks = 分段刻度\n" +
                           "Style=" + (style == GaugeStyle.Ticks ? "ticks" : "ring") + "\n";
@@ -1579,6 +1700,8 @@ class TrayContext : ApplicationContext
     void ExitApp()
     {
         try { timer.Stop(); } catch { }
+        try { if (showTimer != null) { showTimer.Stop(); showTimer.Dispose(); } } catch { }
+        try { NamedEvents.Close(showEvent); } catch { }
         try { popup.Dispose(); } catch { }
         try { quickMenu.Dispose(); } catch { }
         try { ni.Visible = false; ni.Dispose(); } catch { }
@@ -1666,6 +1789,8 @@ class TrayContext : ApplicationContext
             if (mMode.Success) d.Mode = mMode.Groups[1].Value;
             Match mTime = Regex.Match(json, "\"time\"\\s*:\\s*\"([^\"]*)\"");
             if (mTime.Success) d.TimeStr = mTime.Groups[1].Value;
+            Match mHint = Regex.Match(json, "\"hint\"\\s*:\\s*\"([^\"]*)\"");
+            if (mHint.Success) d.Hint = mHint.Groups[1].Value;
 
             long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
             long ageMs = nowMs - d.EpochMs;
@@ -1729,7 +1854,7 @@ class TrayContext : ApplicationContext
         if (d.Stale) return Truncate("温度数据已过期 " + d.AgeSec + "s | 检查 AsusFanGuard 任务 | 单击打开面板", 63);
         string cpu = d.Cpu >= 0 ? d.Cpu + "°C" : "--";
         string gpu = d.Gpu >= 0 ? d.Gpu + "°C" : "--";
-        string mode = d.Mode == "low" ? ("手动 " + d.Pct + "%") : "BIOS 自动";
+        string mode = d.Mode == "low" ? ("手动 " + d.Pct + "%") : (string.IsNullOrEmpty(d.Hint) ? "BIOS 自动" : "BIOS 自动(等待降温·可调CpuResumeC/LowPercent)");
         return Truncate("CPU " + cpu + "  GPU " + gpu + " | 风扇 " + FansText(d.Fans) + " RPM | " + mode, 63);
     }
 
@@ -1768,6 +1893,8 @@ class TrayContext : ApplicationContext
         if (disposing)
         {
             try { timer.Dispose(); } catch { }
+            try { if (showTimer != null) { showTimer.Stop(); showTimer.Dispose(); } } catch { }
+            try { NamedEvents.Close(showEvent); } catch { }
             try { popup.Dispose(); } catch { }
             try { quickMenu.Dispose(); } catch { }
             try { ni.Visible = false; ni.Dispose(); } catch { }
@@ -1887,10 +2014,21 @@ static class Program
     }
 
     [STAThread]
-    static void Main(string[] args)
+    static int Main(string[] args)
     {
         try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); }
         catch { try { SetProcessDPIAware(); } catch { } }
+
+        if (args != null && args.Length >= 1 && args[0] == "--show")
+        {
+            IntPtr h = NamedEvents.Open(NamedEvents.ShowPanelName, NamedEvents.EventModifyState);
+            if (h == IntPtr.Zero) return 1;
+            try
+            {
+                return NamedEvents.Signal(h) ? 0 : 1;
+            }
+            finally { NamedEvents.Close(h); }
+        }
 
         if (args != null && args.Length >= 2 && args[0] == "--testui")
         {
@@ -1898,23 +2036,24 @@ static class Program
             bool withNotice = Array.IndexOf(args, "notice") >= 0;
             string styleArg = Array.IndexOf(args, "ticks") >= 0 ? "ticks" : "ring";
             try { RunSelfTest(args[1], styleArg, withUpdate, withNotice); } catch (Exception ex) { try { File.WriteAllText(Path.Combine(args[1], "error.txt"), ex.ToString()); } catch { } }
-            return;
+            return 0;
         }
         if (args != null && args.Length >= 2 && args[0] == "--testmenu")
         {
             bool withUpdate = args.Length >= 3 && args[2] == "update";
             try { RunMenuSelfTest(args[1], withUpdate); } catch (Exception ex) { try { File.WriteAllText(Path.Combine(args[1], "error.txt"), ex.ToString()); } catch { } }
-            return;
+            return 0;
         }
 
         bool createdNew;
         using (Mutex m = new Mutex(true, "Local\\TempTray_SingleInstance", out createdNew))
         {
-            if (!createdNew) return;
+            if (!createdNew) return 0;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new TrayContext());
             GC.KeepAlive(m);
         }
+        return 0;
     }
 }

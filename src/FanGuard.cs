@@ -6,6 +6,11 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
+[assembly: System.Reflection.AssemblyTitle("AsusFanGuard")]
+[assembly: System.Reflection.AssemblyProduct("AsusFanGuard")]
+[assembly: System.Reflection.AssemblyVersion("1.2.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.2.0.0")]
+
 static class FanGuard
 {
     [DllImport("AsusWinIO64.dll")]
@@ -33,16 +38,81 @@ static class FanGuard
     static extern int nvmlDeviceGetTemperature(IntPtr device, uint sensorType, out uint temp);
 
     static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
-    static readonly string LogPath = Path.Combine(BaseDir, "fangard.log");
-    static readonly string ConfigPath = Path.Combine(BaseDir, "fanguard.ini");
-    static readonly string StatusPath = Path.Combine(BaseDir, "status.json");
-    static readonly string StatePath = Path.Combine(BaseDir, "fangard.state");
-    static readonly string ResetPath = Path.Combine(BaseDir, "fangard.reset");
+    // 运行数据放在仅管理员/SYSTEM 可写的 ProgramData 目录，避免普通用户篡改守护进程输入。
+    static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "AsusFanGuard");
+    static readonly string LogPath = Path.Combine(DataDir, "fangard.log");
+    static readonly string ConfigPath = Path.Combine(DataDir, "fanguard.ini");
+    static readonly string StatusPath = Path.Combine(DataDir, "status.json");
+    static readonly string StatePath = Path.Combine(DataDir, "fangard.state");
+
+    // 重置触发改为全局命名事件：普通用户只有 SetEvent（EVENT_MODIFY_STATE）权限，无法投递任意文件。
+    const string ResetEventName = "Global\\AsusFanGuard.Reset";
+    const string ResetEventSddl = "D:(A;;0x100002;;;AU)(A;;GA;;;SY)(A;;GA;;;BA)";
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct SECURITY_ATTRIBUTES
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        public bool bInheritHandle;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool ConvertStringSecurityDescriptorToSecurityDescriptor(string sddl, uint revision, out IntPtr sd, out uint sdSize);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateEventW(ref SECURITY_ATTRIBUTES attributes, bool manualReset, bool initialState, string name);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool ResetEvent(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr LocalFree(IntPtr mem);
+
+    static IntPtr resetEvent = IntPtr.Zero;
+
+    static void EnsureDataDir()
+    {
+        try { Directory.CreateDirectory(DataDir); } catch { }
+    }
+
+    static void CreateResetEvent()
+    {
+        IntPtr sd = IntPtr.Zero;
+        try
+        {
+            uint sdSize;
+            if (!ConvertStringSecurityDescriptorToSecurityDescriptor(ResetEventSddl, 1, out sd, out sdSize))
+            {
+                Log("reset event sddl error: " + Marshal.GetLastWin32Error());
+                return;
+            }
+            SECURITY_ATTRIBUTES sa = new SECURITY_ATTRIBUTES();
+            sa.nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES));
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = false;
+            IntPtr h = CreateEventW(ref sa, false, false, ResetEventName);
+            if (h == IntPtr.Zero)
+            {
+                Log("reset event create error: " + Marshal.GetLastWin32Error());
+                return;
+            }
+            resetEvent = h;
+            ResetEvent(resetEvent);
+        }
+        catch (Exception ex) { Log("reset event error: " + ex.Message); }
+        finally { if (sd != IntPtr.Zero) LocalFree(sd); }
+    }
 
     static int lowPct = 10;
     static int learnedMinPct = 0;
     static int cpuHigh = 80, gpuHigh = 80;
     static int cpuResume = 60, gpuResume = 55;
+    static int resumeMargin = 12;          // 相对回差：恢复阈值至少为 上限 - 该值
+    static int minAutoDwellSec = 60;       // 进入 BIOS 自动后至少停留的秒数
+    static int autoStuckHintSec = 300;     // auto 持续高于恢复线多久后给出诊断提示
+    static int hotRelapseWindowSec = 300;  // 恢复后多久内再次超温视为热复发并学习提高安全下限
     static int pollSec = 2, reassertSec = 30, resumePolls = 3;
 
     static void LoadConfig()
@@ -70,6 +140,10 @@ static class FanGuard
                     case "pollseconds": pollSec = Clamp(n, 2, 120); break;
                     case "reassertseconds": reassertSec = Clamp(n, 5, 600); break;
                     case "resumepolls": resumePolls = Clamp(n, 1, 60); break;
+                    case "resumemarginc": resumeMargin = Clamp(n, 0, 40); break;
+                    case "minautodwellsec": minAutoDwellSec = Clamp(n, 0, 3600); break;
+                    case "autostuckhintsec": autoStuckHintSec = Clamp(n, 10, 3600); break;
+                    case "hotrelapsewindowsec": hotRelapseWindowSec = Clamp(n, 0, 3600); break;
                 }
             }
         }
@@ -104,7 +178,10 @@ static class FanGuard
     {
         try
         {
-            File.WriteAllText(StatePath, "learnedMinPct=" + learnedMinPct.ToString(CultureInfo.InvariantCulture) + "\n", new UTF8Encoding(false));
+            EnsureDataDir();
+            string tmp = StatePath + ".tmp";
+            File.WriteAllText(tmp, "learnedMinPct=" + learnedMinPct.ToString(CultureInfo.InvariantCulture) + "\n", new UTF8Encoding(false));
+            if (File.Exists(StatePath)) File.Replace(tmp, StatePath, null); else File.Move(tmp, StatePath);
         }
         catch { }
     }
@@ -117,6 +194,7 @@ static class FanGuard
         {
             try
             {
+                EnsureDataDir();
                 if (File.Exists(LogPath) && new FileInfo(LogPath).Length > 512 * 1024)
                 {
                     string old = LogPath + ".old";
@@ -201,8 +279,20 @@ static class FanGuard
 
     static void WriteStatus(int cpu, int gpu, int[] rpm, bool lowMode, int pct)
     {
+        WriteStatus(cpu, gpu, rpm, lowMode, pct, "");
+    }
+
+    static string JsonEscape(string s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        return s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", " ").Replace("\n", " ");
+    }
+
+    static void WriteStatus(int cpu, int gpu, int[] rpm, bool lowMode, int pct, string hint)
+    {
         try
         {
+            EnsureDataDir();
             long epochMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
             StringBuilder sb = new StringBuilder(256);
             sb.Append('{');
@@ -222,7 +312,8 @@ static class FanGuard
             sb.Append("\"lowPct\":").Append(lowPct.ToString(CultureInfo.InvariantCulture)).Append(',');
             sb.Append("\"cpuHigh\":").Append(cpuHigh.ToString(CultureInfo.InvariantCulture)).Append(',');
             sb.Append("\"gpuHigh\":").Append(gpuHigh.ToString(CultureInfo.InvariantCulture)).Append(',');
-            sb.Append("\"pollSec\":").Append(pollSec.ToString(CultureInfo.InvariantCulture));
+            sb.Append("\"pollSec\":").Append(pollSec.ToString(CultureInfo.InvariantCulture)).Append(',');
+            sb.Append("\"hint\":\"").Append(JsonEscape(hint)).Append('"');
             sb.Append('}');
             string tmp = StatusPath + ".tmp";
             File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
@@ -300,6 +391,18 @@ static class FanGuard
         {
             sb.AppendLine("runAs=" + System.Security.Principal.WindowsIdentity.GetCurrent().Name);
             sb.AppendLine("time=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            try
+            {
+                using (Microsoft.Win32.RegistryKey bk = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS"))
+                {
+                    if (bk != null)
+                    {
+                        sb.AppendLine("model=" + Convert.ToString(bk.GetValue("SystemProductName", ""), CultureInfo.InvariantCulture));
+                        sb.AppendLine("bios=" + Convert.ToString(bk.GetValue("BIOSVersion", ""), CultureInfo.InvariantCulture));
+                    }
+                }
+            }
+            catch { }
             string initErr;
             if (!WinIoInit(out initErr))
             {
@@ -370,6 +473,8 @@ static class FanGuard
             return 3;
         }
 
+        EnsureDataDir();
+        CreateResetEvent();
         LoadConfig();
         LoadState();
         string initError;
@@ -389,20 +494,27 @@ static class FanGuard
         if (count > 4) count = 4;
 
         int floorPct = FloorPct();
+        int cpuResumeEff = Math.Max(cpuResume, cpuHigh - resumeMargin);
+        int gpuResumeEff = Math.Max(gpuResume, gpuHigh - resumeMargin);
         Log(string.Format(CultureInfo.InvariantCulture,
-            "started pid={0} runAs={1} fans={2} low={3}% floor={4}% high={5}/{6}C resume={7}/{8}C poll={9}s reassert={10}s",
+            "started pid={0} runAs={1} fans={2} low={3}% floor={4}% high={5}/{6}C resume={7}/{8}C eff={9}/{10}C margin={11}C dwell={12}s poll={13}s reassert={14}s",
             Process.GetCurrentProcess().Id,
             System.Security.Principal.WindowsIdentity.GetCurrent().Name,
-            count, lowPct, floorPct, cpuHigh, gpuHigh, cpuResume, gpuResume, pollSec, reassertSec));
+            count, lowPct, floorPct, cpuHigh, gpuHigh, cpuResume, gpuResume, cpuResumeEff, gpuResumeEff, resumeMargin, minAutoDwellSec, pollSec, reassertSec));
 
         bool lowMode = true;
         int currentPct = floorPct;
         int coolStreak = 0;
+        int hotStreak = 0;
         int stallCount = 0;
         int healthyStreak = 0;
         int statusTick = 0;
         DateTime lastApply = DateTime.UtcNow;
         DateTime stallIgnoreUntil = DateTime.MinValue;
+        DateTime lastAutoUtc = DateTime.MinValue;
+        DateTime lastResumeUtc = DateTime.MinValue;
+        DateTime lastAutoHintUtc = DateTime.MinValue;
+        string autoHintText = "";
 
         ApplyLow(count, currentPct);
         Log("applied manual low " + currentPct + "% to " + count + " fans");
@@ -416,14 +528,19 @@ static class FanGuard
             bool resumeGap = elapsedSec > pollSec + 2.0;
             try
             {
-                if (File.Exists(ResetPath))
+                bool resetRequested = resetEvent != IntPtr.Zero && WaitForSingleObject(resetEvent, 0) == 0;
+                if (resetRequested)
                 {
-                    try { File.Delete(ResetPath); } catch { }
+                    ResetEvent(resetEvent);
                     learnedMinPct = 0;
                     SaveState();
                     stallCount = 0;
                     healthyStreak = 0;
                     coolStreak = 0;
+                    hotStreak = 0;
+                    lastResumeUtc = DateTime.MinValue;
+                    lastAutoHintUtc = DateTime.MinValue;
+                    autoHintText = "";
                     stallIgnoreUntil = DateTime.UtcNow.AddSeconds(25);
                     if (lowMode)
                     {
@@ -443,6 +560,10 @@ static class FanGuard
                     stallCount = 0;
                     healthyStreak = 0;
                     coolStreak = 0;
+                    hotStreak = 0;
+                    lastResumeUtc = DateTime.MinValue;
+                    lastAutoHintUtc = DateTime.MinValue;
+                    autoHintText = "";
                     stallIgnoreUntil = DateTime.UtcNow.AddSeconds(25);
                     if (lowMode)
                     {
@@ -463,23 +584,53 @@ static class FanGuard
                 int cpu = (int)Thermal_Read_Cpu_Temperature();
                 int gpu = ReadGpuTemp();
                 int[] rpm = ReadRpm(count);
+                DateTime nowUtc = DateTime.UtcNow;
                 bool hot = cpu >= cpuHigh || (gpu >= 0 && gpu >= gpuHigh);
-                bool cool = cpu <= cpuResume && (gpu < 0 || gpu <= gpuResume);
+                bool hotImmediate = cpu >= cpuHigh + 3 || (gpu >= 0 && gpu >= gpuHigh + 3);
+                bool cool = cpu <= cpuResumeEff && (gpu < 0 || gpu <= gpuResumeEff);
 
                 if (lowMode)
                 {
                     if (hot)
                     {
-                        SetAuto(count);
-                        lowMode = false;
-                        coolStreak = 0;
-                        stallCount = 0;
-                        healthyStreak = 0;
+                        hotStreak++;
+                        if (hotStreak >= 2 || hotImmediate)
+                        {
+                            int confirmed = hotStreak;
+                            bool relapse = lastResumeUtc != DateTime.MinValue && (nowUtc - lastResumeUtc).TotalSeconds <= hotRelapseWindowSec;
+                            if (relapse)
+                            {
+                                int floorNow = FloorPct();
+                                int target = Math.Min(40, floorNow + 5);
+                                if (target > learnedMinPct)
+                                {
+                                    learnedMinPct = target;
+                                    SaveState();
+                                    Log("repeated overtemp within " + ((int)(nowUtc - lastResumeUtc).TotalSeconds) + "s -> raised learned minimum manual duty to " + learnedMinPct + "% (saved to fanguard.state)");
+                                }
+                            }
+                            SetAuto(count);
+                            lowMode = false;
+                            coolStreak = 0;
+                            hotStreak = 0;
+                            stallCount = 0;
+                            healthyStreak = 0;
+                            lastAutoUtc = nowUtc;
+                            lastAutoHintUtc = DateTime.MinValue;
+                            autoHintText = "";
+                            Log(string.Format(CultureInfo.InvariantCulture,
+                                "HIGH TEMP cpu={0}C gpu={1}C >= limit {2}/{3}C (confirmed {4}/2{5}) -> returned control to BIOS auto (fans {6} rpm)",
+                                cpu, gpu, cpuHigh, gpuHigh, confirmed, hotImmediate ? ", urgent >= limit+3C" : "", Join(rpm)));
+                            WriteStatus(cpu, gpu, rpm, false, 0, "");
+                            continue;
+                        }
                         Log(string.Format(CultureInfo.InvariantCulture,
-                            "HIGH TEMP cpu={0}C gpu={1}C >= limit {2}/{3}C -> returned control to BIOS auto (fans {4} rpm)",
-                            cpu, gpu, cpuHigh, gpuHigh, Join(rpm)));
-                        WriteStatus(cpu, gpu, rpm, false, 0);
-                        continue;
+                            "high temp sample {0}/2 cpu={1}C gpu={2}C limit {3}/{4}C -> waiting for next sample to confirm",
+                            hotStreak, cpu, gpu, cpuHigh, gpuHigh));
+                    }
+                    else
+                    {
+                        hotStreak = 0;
                     }
 
                     bool stalled = false;
@@ -502,8 +653,12 @@ static class FanGuard
                                 SetAuto(count);
                                 lowMode = false;
                                 stallCount = 0;
+                                hotStreak = 0;
+                                lastAutoUtc = nowUtc;
+                                lastAutoHintUtc = DateTime.MinValue;
+                                autoHintText = "";
                                 Log("fan still stalled at " + currentPct + "% -> returned control to BIOS auto (fans " + Join(rpm) + " rpm)");
-                                WriteStatus(cpu, gpu, rpm, false, 0);
+                                WriteStatus(cpu, gpu, rpm, false, 0, "");
                                 continue;
                             }
                             currentPct += 5;
@@ -553,23 +708,44 @@ static class FanGuard
                 }
                 else
                 {
-                    if (cool) coolStreak++; else coolStreak = 0;
+                    bool dwellOk = lastAutoUtc == DateTime.MinValue || (nowUtc - lastAutoUtc).TotalSeconds >= minAutoDwellSec;
+                    bool coolConfirmed = cool && dwellOk;
+                    if (cool) { autoHintText = ""; lastAutoHintUtc = DateTime.MinValue; }
+                    if (coolConfirmed) coolStreak++; else coolStreak = 0;
                     if (coolStreak >= resumePolls)
                     {
-                        currentPct = FloorPct();
+                        int floorNow = FloorPct();
+                        int resumePct = Math.Min(40, floorNow + 10);
+                        if (resumePct < floorNow) resumePct = floorNow;
+                        currentPct = resumePct;
                         ApplyLow(count, currentPct);
                         lowMode = true;
-                        lastApply = DateTime.UtcNow;
+                        lastApply = nowUtc;
+                        lastResumeUtc = nowUtc;
                         coolStreak = 0;
+                        hotStreak = 0;
                         stallCount = 0;
                         healthyStreak = 0;
-                        stallIgnoreUntil = DateTime.UtcNow.AddSeconds(20);
+                        stallIgnoreUntil = nowUtc.AddSeconds(20);
+                        lastAutoHintUtc = DateTime.MinValue;
+                        autoHintText = "";
                         Log(string.Format(CultureInfo.InvariantCulture,
-                            "temps normal cpu={0}C gpu={1}C -> resuming manual low {2}%", cpu, gpu, currentPct));
+                            "temps normal cpu={0}C gpu={1}C (resume line {2}/{3}C, auto waited {4:0}s) -> resuming manual low {5}% (floor {6}%, thermal step)",
+                            cpu, gpu, cpuResumeEff, gpuResumeEff, lastAutoUtc == DateTime.MinValue ? 0 : (nowUtc - lastAutoUtc).TotalSeconds, currentPct, floorNow));
+                    }
+                    else if (!cool && lastAutoUtc != DateTime.MinValue && (nowUtc - lastAutoUtc).TotalSeconds >= autoStuckHintSec)
+                    {
+                        // auto 长时间高于恢复线：给出可操作的诊断提示（日志 + status.json 供面板显示）
+                        if (lastAutoHintUtc == DateTime.MinValue || (nowUtc - lastAutoHintUtc).TotalSeconds >= autoStuckHintSec)
+                        {
+                            lastAutoHintUtc = nowUtc;
+                            autoHintText = "auto-wait cpu=" + cpu + "C gpu=" + gpu + "C > resume " + cpuResumeEff + "/" + gpuResumeEff + "C for " + ((int)(nowUtc - lastAutoUtc).TotalSeconds) + "s; adjust CpuResumeC/CpuHighC/LowPercent";
+                            Log("BIOS auto waiting " + ((int)(nowUtc - lastAutoUtc).TotalSeconds) + "s with cpu=" + cpu + "C gpu=" + gpu + "C above effective resume " + cpuResumeEff + "/" + gpuResumeEff + "C -> consider raising CpuResumeC or adjusting LowPercent/CpuHighC");
+                        }
                     }
                 }
 
-                WriteStatus(cpu, gpu, rpm, lowMode, lowMode ? currentPct : 0);
+                WriteStatus(cpu, gpu, rpm, lowMode, lowMode ? currentPct : 0, lowMode ? "" : autoHintText);
 
                 statusTick++;
                 if (statusTick * pollSec >= 60)
